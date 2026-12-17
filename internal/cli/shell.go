@@ -12,21 +12,26 @@ import (
 )
 
 var (
-	shellKey string
+	shellKey     string
+	shellService string
 )
 
 var shellCmd = &cobra.Command{
 	Use:     "shell",
 	Aliases: []string{"exec"},
-	Short:   "Open an interactive shell in the application container",
+	Short:   "Open an interactive shell or run a command in the application container",
 	Long: `Open an interactive bash/shell session directly to the running application container.
-This allows you to inspect the container environment, run commands, and debug issues interactively.`,
+This allows you to inspect the container environment, run commands, and debug issues interactively.
+
+If a command is provided, it is executed non-interactively inside the container
+(e.g. 'mushak shell ls -la /app' or 'mushak exec env').`,
 	RunE: withTimer(runShell),
 }
 
 func init() {
 	rootCmd.AddCommand(shellCmd)
-	shellCmd.Flags().StringVar(&shellKey, "key", "", "SSH key path (default: ~/.ssh/id_rsa)")
+	shellCmd.Flags().StringVar(&shellKey, "key", "", "SSH key path (default: ~/.ssh/id_ed25519 or ~/.ssh/id_rsa)")
+	shellCmd.Flags().StringVar(&shellService, "service", "", "Select a service by name (e.g. web, worker, postgres)")
 }
 
 func runShell(cmd *cobra.Command, args []string) error {
@@ -69,6 +74,15 @@ func runShell(cmd *cobra.Command, args []string) error {
 		fmt.Sprintf("%s[_-]", cfg.AppName),            // Any container for app
 	}
 
+	if shellService != "" {
+		customPatterns := []string{
+			shellService,
+			fmt.Sprintf("mushak-%s-.*-%s", cfg.AppName, shellService),
+			fmt.Sprintf("%s[_-]%s", cfg.AppName, shellService),
+		}
+		patterns = append(customPatterns, patterns...)
+	}
+
 	var containerID string
 	for _, pattern := range patterns {
 		findCmd := fmt.Sprintf("docker ps --filter 'name=%s' --format '{{.ID}}' | head -n 1", pattern)
@@ -80,7 +94,20 @@ func runShell(cmd *cobra.Command, args []string) error {
 	}
 
 	if containerID == "" {
-		return fmt.Errorf("no running container found for app '%s'", cfg.AppName)
+		return fmt.Errorf("no running container found for app '%s'\nCheck 'mushak status' or deploy first with 'mushak deploy'", cfg.AppName)
+	}
+
+	// Non-interactive command execution: mushak shell/exec <command...>
+	if len(args) > 0 {
+		quoted := make([]string, 0, len(args))
+		for _, arg := range args {
+			quoted = append(quoted, shellQuote(arg))
+		}
+		dockerCmd := fmt.Sprintf("docker exec %s %s", containerID, strings.Join(quoted, " "))
+		if err := executor.StreamRun(dockerCmd, os.Stdout, os.Stderr); err != nil {
+			return fmt.Errorf("command failed: %w", err)
+		}
+		return nil
 	}
 
 	fmt.Printf("→ Opening shell in container %s...\n", containerID)

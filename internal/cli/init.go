@@ -2,10 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hmontazeri/mushak/internal/config"
 	"github.com/hmontazeri/mushak/internal/server"
@@ -86,6 +88,9 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 	// Prompt for domain if not provided
 	if initDomain == "" {
+		if globalNoInput {
+			return fmt.Errorf("--domain is required when using --no-input")
+		}
 		domain, err := utils.PromptString("Domain", "")
 		if err != nil {
 			return fmt.Errorf("failed to get domain: %w", err)
@@ -98,14 +103,18 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 	// Prompt for app name if not provided (with default)
 	if initApp == "" {
-		app, err := utils.PromptString("App name", defaultApp)
-		if err != nil {
-			return fmt.Errorf("failed to get app name: %w", err)
-		}
-		if app == "" {
+		if globalNoInput {
 			initApp = defaultApp
 		} else {
-			initApp = app
+			app, err := utils.PromptString("App name", defaultApp)
+			if err != nil {
+				return fmt.Errorf("failed to get app name: %w", err)
+			}
+			if app == "" {
+				initApp = defaultApp
+			} else {
+				initApp = app
+			}
 		}
 	}
 
@@ -131,12 +140,56 @@ func runInit(cmd *cobra.Command, args []string) error {
 	// Print banner
 	ui.PrintBanner()
 
+	// Detect existing deployment configuration
+	if existingCfg, err := config.LoadDeployConfig(); err == nil {
+		ui.PrintWarning(fmt.Sprintf("Existing configuration found: app '%s' on %s@%s (domain %s)",
+			existingCfg.AppName, existingCfg.User, existingCfg.Host, existingCfg.Domain))
+		confirmed, err := confirmPrompt("Reconfigure this app?")
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			ui.PrintInfo("Initialization cancelled.")
+			return nil
+		}
+		println()
+	}
+
 	// Print configuration
 	ui.PrintHeader("Initialization")
 	ui.PrintKeyValue("Server", fmt.Sprintf("%s@%s", initUser, initHost))
 	ui.PrintKeyValue("App", initApp)
 	ui.PrintKeyValue("Domain", initDomain)
 	ui.PrintKeyValue("Branch", initBranch)
+	println()
+
+	// DNS preflight (non-blocking warning with confirmation)
+	if ips, err := lookupDomainIPs(initDomain, 3*time.Second); err != nil {
+		ui.PrintWarning(fmt.Sprintf("DNS for %s does not resolve yet: %v", domainHost(initDomain), err))
+		ui.PrintInfo("Caddy needs the domain to point to this server for HTTPS certificates.")
+		confirmed, err := confirmPrompt("Continue anyway?")
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			ui.PrintInfo("Initialization cancelled. Configure DNS and run 'mushak init' again.")
+			return nil
+		}
+	} else {
+		ui.PrintSuccess(fmt.Sprintf("DNS resolves: %s -> %s", domainHost(initDomain), strings.Join(ips, ", ")))
+		if serverIP := net.ParseIP(initHost); serverIP != nil {
+			found := false
+			for _, ip := range ips {
+				if parsed := net.ParseIP(ip); parsed != nil && parsed.Equal(serverIP) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				ui.PrintWarning(fmt.Sprintf("%s does not resolve to server %s (using a proxy/CDN or DNS not updated yet?)", domainHost(initDomain), initHost))
+			}
+		}
+	}
 	println()
 
 	// Create SSH client
@@ -275,6 +328,13 @@ func runInit(cmd *cobra.Command, args []string) error {
 	println()
 	ui.PrintInfo("Make sure DNS for your domain points to the server")
 	println()
+
+	if isInteractive() && !globalYes && !globalNoInput {
+		confirmed, err := confirmPrompt("Deploy the app now?")
+		if err == nil && confirmed {
+			return runDeploy(cmd, nil)
+		}
+	}
 
 	return nil
 }

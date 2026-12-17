@@ -145,7 +145,9 @@ Initialize a new app on the server.
 mushak init user@server.com
 ```
 
-Mushak will interactively prompt for domain and app name. You can also provide them as flags:
+Mushak will interactively prompt for domain and app name. It checks DNS before
+connecting and asks before reconfiguring an existing app. You can also provide
+the required values as flags:
 
 ```bash
 mushak init user@server.com --domain app.com --app myapp --branch main
@@ -183,6 +185,26 @@ containers, env file, Caddy service/domain.
 ```bash
 mushak status
 mushak status --json
+```
+
+### `mushak info`
+
+Show local Mushak configuration (`.mushak/mushak.yaml`), `mushak.yaml` project
+config and local environment file without connecting to the server.
+
+```bash
+mushak info
+mushak info --json
+```
+
+### `mushak open`
+
+Open the app URL in your default browser, or only print it with `--print`.
+
+```bash
+mushak open
+mushak open /admin
+mushak open --print
 ```
 
 ### `mushak doctor`
@@ -228,6 +250,8 @@ mushak destroy
 - `--user`: SSH username (optional if config exists)
 - `--app`: App name (optional if config exists)
 - `--force`: Skip confirmation prompt
+- `--dry-run`: Preview which containers, volumes, images and paths would be removed
+- `--keep-volumes` / `--keep-data`: Preserve Docker volumes
 
 ### `mushak upgrade` (alias: `mushak update`)
 
@@ -292,6 +316,8 @@ mushak shell
 
 **Global flags:**
 - `-y, --yes`: Automatically confirm prompts (non-interactive/CI)
+- `--no-input`: Disable interactive prompts (requires flags/SHA arguments or `--yes`)
+- `-q, --quiet`: Suppress non-essential progress output
 - `--no-color`: Disable colored output
 
 ### Environment Variable Management
@@ -316,10 +342,19 @@ mushak env push .env.prod    # Upload specific file
 mushak env push --deploy     # Upload and immediately redeploy
 
 # Download from server
-mushak env pull              # Downloads to local .env.prod
+mushak env pull              # Downloads to local .env.prod (backs up existing to .env.prod.bak)
 
 # Compare local vs server
-mushak env diff              # Shows differences
+mushak env diff              # Shows differences (keys only)
+mushak env diff --reveal     # Also shows differing values
+
+# Inspect and manage variables on the server
+mushak env list              # Values masked
+mushak env list --reveal
+mushak env list --json
+mushak env get DATABASE_PASSWORD
+mushak env unset OLD_VAR     # Removes variable and redeploys
+mushak env edit              # Opens server env in $EDITOR, uploads and redeploys
 ```
 
 

@@ -2,8 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/hmontazeri/mushak/internal/config"
 	"github.com/hmontazeri/mushak/internal/server"
@@ -49,6 +52,25 @@ func runDomain(cmd *cobra.Command, args []string) error {
 	ui.PrintKeyValue("Old Domain", cfg.Domain)
 	ui.PrintKeyValue("New Domain", newDomain)
 	println()
+
+	// DNS preflight
+	if ips, err := lookupDomainIPs(newDomain, 3*time.Second); err != nil {
+		ui.PrintWarning(fmt.Sprintf("DNS for %s does not resolve yet: %v", domainHost(newDomain), err))
+	} else {
+		ui.PrintSuccess(fmt.Sprintf("DNS resolves: %s -> %s", domainHost(newDomain), strings.Join(ips, ", ")))
+		if serverIP := net.ParseIP(cfg.Host); serverIP != nil {
+			found := false
+			for _, ip := range ips {
+				if parsed := net.ParseIP(ip); parsed != nil && parsed.Equal(serverIP) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				ui.PrintWarning(fmt.Sprintf("%s does not resolve to server %s (proxy/CDN or DNS not updated yet?)", domainHost(newDomain), cfg.Host))
+			}
+		}
+	}
 
 	// Prompt for DNS confirmation
 	if !domainForce {

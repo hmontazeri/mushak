@@ -2,12 +2,15 @@ package cli
 
 import (
 	"github.com/fatih/color"
+	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/spf13/cobra"
 )
 
 var (
 	globalYes     bool
 	globalNoColor bool
+	globalNoInput bool
+	globalQuiet   bool
 )
 
 var rootCmd = &cobra.Command{
@@ -30,6 +33,7 @@ func init() {
 		if globalNoColor {
 			color.NoColor = true
 		}
+		ui.SetQuiet(globalQuiet)
 		// Don't check updates for completion, help, or upgrade commands
 		if cmd.Name() == "completion" || cmd.Name() == "help" || cmd.Name() == "upgrade" || cmd.Name() == "update" {
 			return
@@ -45,4 +49,6 @@ func init() {
 
 	rootCmd.PersistentFlags().BoolVarP(&globalYes, "yes", "y", false, "Automatically answer yes to confirmation prompts (non-interactive)")
 	rootCmd.PersistentFlags().BoolVar(&globalNoColor, "no-color", false, "Disable colored output")
+	rootCmd.PersistentFlags().BoolVar(&globalNoInput, "no-input", false, "Disable interactive prompts (requires flags/SHA arguments or --yes)")
+	rootCmd.PersistentFlags().BoolVarP(&globalQuiet, "quiet", "q", false, "Suppress non-essential progress output")
 }

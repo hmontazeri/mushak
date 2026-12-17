@@ -51,8 +51,19 @@ func PrintError(message string) {
 	color.New(color.FgRed).Printf("✗ %s\n", message)
 }
 
+// Quiet suppresses non-essential informational output (--quiet).
+var Quiet bool
+
+// SetQuiet toggles quiet mode.
+func SetQuiet(q bool) {
+	Quiet = q
+}
+
 // PrintInfo prints an info message with arrow
 func PrintInfo(message string) {
+	if Quiet {
+		return
+	}
 	color.New(color.FgCyan).Printf("→ %s\n", message)
 }
 

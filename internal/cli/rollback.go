@@ -68,6 +68,9 @@ func runRollback(cmd *cobra.Command, args []string) error {
 
 	// If no argument, show list and prompt for selection
 	if len(args) == 0 {
+		if globalNoInput || !isInteractive() {
+			return fmt.Errorf("no SHA specified; pass a SHA argument or run interactively (e.g. 'mushak rollback <sha>')")
+		}
 		return showVersionsAndPrompt(executor, cfg, versions)
 	}
 

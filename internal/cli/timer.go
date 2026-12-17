@@ -13,7 +13,7 @@ func withTimer(fn func(cmd *cobra.Command, args []string) error) func(cmd *cobra
 	return func(cmd *cobra.Command, args []string) error {
 		start := time.Now()
 		err := fn(cmd, args)
-		if err == nil {
+		if err == nil && !ui.Quiet {
 			duration := time.Since(start)
 			// Format duration to be human readable (e.g. 1.2s)
 			// Using Round to avoid excessive precision

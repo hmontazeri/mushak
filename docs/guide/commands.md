@@ -59,6 +59,22 @@ mushak status [--json]
 Displays deployed commit, last deployment details, running containers, env file,
 Caddy service status and configured domain.
 
+## mushak open
+
+Open the deployed URL in the default browser.
+
+```bash
+mushak open [path] [--print]
+```
+
+## mushak info
+
+Show local configuration, `mushak.yaml` settings and local env file info.
+
+```bash
+mushak info [--json]
+```
+
 ## mushak doctor
 
 Run local, DNS and server diagnostics.
@@ -156,7 +172,40 @@ mushak env pull
 Compares your local and server environment files, showing which variables exist only locally, only on the server, or have different values.
 
 ```bash
-mushak env diff
+mushak env diff [--reveal]
+```
+
+### mushak env list
+
+Lists variables on the server; values are masked unless `--reveal` is passed.
+
+```bash
+mushak env list [--reveal] [--json]
+```
+
+### mushak env get
+
+Prints a single environment variable value from the server.
+
+```bash
+mushak env get KEY
+```
+
+### mushak env unset
+
+Removes one or more variables from the server and triggers a redeploy.
+
+```bash
+mushak env unset KEY [KEY...]
+```
+
+### mushak env edit
+
+Downloads the server env file to a temporary file, opens it in `$VISUAL`/`$EDITOR`
+(fallback `vi`), uploads changes and triggers a redeploy.
+
+```bash
+mushak env edit
 ```
 
 **Example:**
@@ -199,6 +248,8 @@ mushak destroy [flags]
 **Flags:**
 - `--app`: Name of the app to destroy.
 - `--force`: Skip confirmation prompt.
+- `--dry-run`: Show what would be removed without deleting anything.
+- `--keep-volumes` / `--keep-data`: Preserve Docker volumes.
 
 ## mushak logs
 
@@ -287,7 +338,7 @@ mushak rollback -1
 
 ## mushak shell (alias: mushak exec)
 
-Opens an interactive bash/shell session directly inside the running application container. This is useful for debugging issues, inspecting files, or checking environment variables in the production environment.
+Opens an interactive bash/shell session directly inside the running application container. This is useful for debugging issues, inspecting files, or checking environment variables in the production environment. When arguments are provided, the command is executed non-interactively inside the container (`mushak shell ls -la /app`). Use `--service` to target a specific Compose service.
 
 ```bash
 mushak shell [flags]
@@ -305,7 +356,15 @@ PORT=8080
 ```
 
 **Flags:**
-- `--key`: Path to SSH key (default `~/.ssh/id_rsa`).
+- `--key`: Path to SSH key (default `~/.ssh/id_ed25519` or `~/.ssh/id_rsa`).
+- `--service`: Target a specific container/service (e.g. `web`, `worker`, `postgres`).
+
+## Global flags
+
+- `-y, --yes`: Automatically confirm prompts.
+- `--no-input`: Disable interactive prompts (requires flags/arguments or `--yes`).
+- `-q, --quiet`: Suppress non-essential progress output.
+- `--no-color`: Disable colored output.
 
 ## mushak update
 

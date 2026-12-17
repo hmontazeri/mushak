@@ -75,6 +75,11 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 	if deployNoCache {
 		ui.PrintKeyValue("Cache", "Disabled")
 	}
+	if envFile, err := utils.DetectLocalEnvFile(); err == nil {
+		ui.PrintKeyValue("Local env", envFile)
+	} else {
+		ui.PrintKeyValue("Local env", "none")
+	}
 	println()
 
 	// Verify git remote exists
@@ -153,6 +158,8 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("deployment failed: %w", err)
 	}
 
+	ui.PrintSuccess("Deployment pushed successfully")
+	ui.PrintInfo("Check the result with 'mushak status'")
 	return nil
 }
 

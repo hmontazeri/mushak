@@ -10,14 +10,16 @@ your own Linux server (Docker/Docker Compose + Caddy).
 | `mushak init USER@HOST` | Install Docker/Git/Caddy, create bare repo, install deploy hook, configure Caddy multi-app, add local git remote |
 | `mushak deploy` | Push current commit to the configured branch and deploy (preflight, `--dry-run`, `--yes`) |
 | `mushak status` | Show deployed commit, containers, env, Caddy and domain status (`--json`) |
+| `mushak info` | Show local config, mushak.yaml and env file details (`--json`) |
+| `mushak open` | Open the app URL in the browser (`--print` to only print) |
 | `mushak doctor` | Run local, DNS and server diagnostics |
 | `mushak releases` | List deployment history with commit subjects and cached images (`--json`) |
-| `mushak apps` | List all Mushak apps on a server |
+| `mushak apps` | List all Mushak apps on a server (`--json`) |
 | `mushak redeploy` | Redeploy the current server commit (also used after env/config changes) |
 | `mushak rollback [sha]` | List (interactive picker) or roll back to a previous deployment |
-| `mushak env set/push/pull/diff` | Manage `.env.prod`/`.env` on the server |
-| `mushak domain NEW_DOMAIN` | Update Caddy + deploy hook + local config |
-| `mushak logs` / `mushak shell` / `mushak containers` | Inspect the running app |
+| `mushak env set/push/pull/diff/list/get/unset/edit` | Manage `.env.prod`/`.env` on the server |
+| `mushak domain NEW_DOMAIN` | Update Caddy + deploy hook + local config (with DNS preflight) |
+| `mushak logs` / `mushak shell` (alias `exec`) / `mushak containers` | Inspect the running app |
 | `mushak destroy` | Remove app containers, volumes, images, network, repo, files and Caddy config |
 | `mushak upgrade` (alias `update`) | Self-update from GitHub releases |
 | `mushak version` | Print version |

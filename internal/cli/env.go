@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/hmontazeri/mushak/internal/config"
 	"github.com/hmontazeri/mushak/internal/server"
+	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/hmontazeri/mushak/internal/utils"
 	"github.com/spf13/cobra"
@@ -65,7 +68,40 @@ Example:
 	RunE: withTimer(runEnvDiff),
 }
 
+var envListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List environment variables on the server",
+	Long: `List the environment variables stored in the server's .env.prod or .env file.
+Values are masked by default; use --reveal to show them.`,
+	RunE: runEnvList,
+}
+
+var envGetCmd = &cobra.Command{
+	Use:   "get KEY",
+	Short: "Print a single environment variable from the server",
+	Args:  cobra.ExactArgs(1),
+	RunE:  runEnvGet,
+}
+
+var envUnsetCmd = &cobra.Command{
+	Use:   "unset KEY [KEY...]",
+	Short: "Remove environment variables and redeploy",
+	Args:  cobra.MinimumNArgs(1),
+	RunE:  withTimer(runEnvUnset),
+}
+
+var envEditCmd = &cobra.Command{
+	Use:   "edit",
+	Short: "Edit the server environment file in your editor and redeploy",
+	Long: `Download the server environment file to a temporary file, open it in
+$VISUAL/$EDITOR (fallback: vi), upload changes and trigger a redeploy.`,
+	RunE: withTimer(runEnvEdit),
+}
+
 var envPushDeploy bool
+var envListReveal bool
+var envListJSON bool
+var envDiffReveal bool
 
 var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -75,8 +111,15 @@ func init() {
 	envCmd.AddCommand(envPushCmd)
 	envCmd.AddCommand(envPullCmd)
 	envCmd.AddCommand(envDiffCmd)
+	envCmd.AddCommand(envListCmd)
+	envCmd.AddCommand(envGetCmd)
+	envCmd.AddCommand(envUnsetCmd)
+	envCmd.AddCommand(envEditCmd)
 
 	envPushCmd.Flags().BoolVarP(&envPushDeploy, "deploy", "d", false, "Trigger a redeployment after pushing environment file")
+	envListCmd.Flags().BoolVar(&envListReveal, "reveal", false, "Show variable values (default: masked)")
+	envListCmd.Flags().BoolVar(&envListJSON, "json", false, "Output variables as JSON")
+	envDiffCmd.Flags().BoolVar(&envDiffReveal, "reveal", false, "Show differing values (default: keys only)")
 }
 
 func runEnvSet(cmd *cobra.Command, args []string) error {
@@ -141,33 +184,305 @@ func runEnvSet(cmd *cobra.Command, args []string) error {
 
 	newContent := updateEnvFile(currentContent, updates)
 
-	// Write back
+	// Write back and redeploy
 	ui.PrintInfo("Updating environment file...")
-	if err := executor.WriteFileSecure(targetPath, newContent); err != nil {
+	backupRemoteEnv(executor, targetPath)
+	if err := applyEnvFileAndRedeploy(executor, cfg, targetPath, newContent); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// backupRemoteEnv keeps a .bak copy of the existing env file before overwriting.
+func backupRemoteEnv(executor *ssh.Executor, path string) {
+	q := shellQuote(path)
+	_, _ = executor.Run(fmt.Sprintf("if sudo test -f %s; then sudo cp %s %s; fi", q, q, shellQuote(path+".bak")))
+}
+
+// remoteEnvFile returns the server env file path, content and whether it exists.
+func remoteEnvFile(executor *ssh.Executor, appName string) (string, string, bool, error) {
+	envProdPath := fmt.Sprintf("/var/www/%s/.env.prod", appName)
+	envPath := fmt.Sprintf("/var/www/%s/.env", appName)
+	if out, err := executor.Run("cat " + envProdPath); err == nil {
+		return envProdPath, out, true, nil
+	}
+	if out, err := executor.Run("cat " + envPath); err == nil {
+		return envPath, out, true, nil
+	}
+	return envProdPath, "", false, nil
+}
+
+// applyEnvFileAndRedeploy writes the env file, refreshes the hook and redeploys.
+func applyEnvFileAndRedeploy(executor *ssh.Executor, cfg *config.DeployConfig, targetPath, content string) error {
+	if err := executor.WriteFileSecure(targetPath, content); err != nil {
 		return fmt.Errorf("failed to write environment file: %w", err)
 	}
 	ui.PrintSuccess(fmt.Sprintf("Updated %s", targetPath))
 
-	// Load application configuration
 	appCfg, err := config.LoadConfig("mushak.yaml")
 	if err != nil {
 		return fmt.Errorf("invalid mushak.yaml: %w", err)
 	}
 
-	// Update deployment hook (to ensure it supports .env)
 	ui.PrintInfo("Updating deployment hook...")
 	if err := installHook(executor, cfg, appCfg, false); err != nil {
 		return fmt.Errorf("failed to update hook: %w", err)
 	}
 	ui.PrintSuccess("Updated deployment hook")
 
-	// Trigger Redeploy
 	ui.PrintInfo("Triggering redeploy...")
 	if err := server.TriggerRedeploy(executor, cfg); err != nil {
 		return err
 	}
-
 	return nil
+}
+
+func runEnvList(cmd *cobra.Command, args []string) error {
+	cfg, err := config.LoadDeployConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w\nHave you run 'mushak init'?", err)
+	}
+	client, executor, err := connectDeploy(cfg)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	path, content, exists, err := remoteEnvFile(executor, cfg.AppName)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("no environment file found on server (use 'mushak env push')")
+	}
+	vars, _ := utils.ParseEnvString(content)
+
+	if envListJSON {
+		out := make(map[string]string, len(vars))
+		for k, v := range vars {
+			if envListReveal {
+				out[k] = v
+			} else {
+				out[k] = "***"
+			}
+		}
+		encoded, err := json.MarshalIndent(map[string]interface{}{"file": path, "variables": out}, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(encoded))
+		return nil
+	}
+
+	ui.PrintHeader("Mushak Env List")
+	ui.PrintKeyValue("Server", fmt.Sprintf("%s@%s", cfg.User, cfg.Host))
+	ui.PrintKeyValue("App", cfg.AppName)
+	ui.PrintKeyValue("File", path)
+	println()
+
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		value := "***"
+		if envListReveal {
+			value = vars[k]
+		}
+		fmt.Printf("  %s=%s\n", k, value)
+	}
+	println()
+	ui.PrintInfo("Use 'mushak env list --reveal' to show values")
+	return nil
+}
+
+func runEnvGet(cmd *cobra.Command, args []string) error {
+	key := args[0]
+	if !envKeyRe.MatchString(key) {
+		return fmt.Errorf("invalid environment variable name %q", key)
+	}
+	cfg, err := config.LoadDeployConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w\nHave you run 'mushak init'?", err)
+	}
+	client, executor, err := connectDeploy(cfg)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	_, content, exists, err := remoteEnvFile(executor, cfg.AppName)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("no environment file found on server")
+	}
+	vars, _ := utils.ParseEnvString(content)
+	value, ok := vars[key]
+	if !ok {
+		return fmt.Errorf("variable %s not found on server", key)
+	}
+	fmt.Println(value)
+	return nil
+}
+
+func runEnvUnset(cmd *cobra.Command, args []string) error {
+	keys := make(map[string]bool)
+	for _, key := range args {
+		if !envKeyRe.MatchString(key) {
+			return fmt.Errorf("invalid environment variable name %q", key)
+		}
+		keys[key] = true
+	}
+
+	cfg, err := config.LoadDeployConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w\nHave you run 'mushak init'?", err)
+	}
+	ui.PrintHeader("Mushak Env Unset")
+	ui.PrintKeyValue("Server", fmt.Sprintf("%s@%s", cfg.User, cfg.Host))
+	ui.PrintKeyValue("App", cfg.AppName)
+	println()
+
+	client, executor, err := connectDeploy(cfg)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	targetPath, content, exists, err := remoteEnvFile(executor, cfg.AppName)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("no environment file found on server")
+	}
+
+	newContent := removeEnvKeys(content, keys)
+	if newContent == content {
+		ui.PrintWarning("No matching variables found; nothing changed")
+		return nil
+	}
+
+	backupRemoteEnv(executor, targetPath)
+	if err := applyEnvFileAndRedeploy(executor, cfg, targetPath, newContent); err != nil {
+		return err
+	}
+	return nil
+}
+
+// removeEnvKeys removes matching variables while preserving comments/empty lines.
+func removeEnvKeys(content string, keys map[string]bool) string {
+	lines := strings.Split(content, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	var out []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			out = append(out, line)
+			continue
+		}
+		check := trimmed
+		if strings.HasPrefix(check, "export ") {
+			check = strings.TrimSpace(strings.TrimPrefix(check, "export "))
+		}
+		parts := strings.SplitN(check, "=", 2)
+		if len(parts) == 2 && keys[strings.TrimSpace(parts[0])] {
+			continue
+		}
+		out = append(out, line)
+	}
+	result := strings.Join(out, "\n")
+	if result != "" {
+		result += "\n"
+	}
+	return result
+}
+
+func runEnvEdit(cmd *cobra.Command, args []string) error {
+	cfg, err := config.LoadDeployConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w\nHave you run 'mushak init'?", err)
+	}
+
+	client, executor, err := connectDeploy(cfg)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	targetPath, original, exists, err := remoteEnvFile(executor, cfg.AppName)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		ui.PrintInfo("No env file on server yet; creating .env.prod")
+	}
+
+	tmpFile, err := os.CreateTemp("", "mushak-env-*.env")
+	if err != nil {
+		return fmt.Errorf("failed to create temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.WriteString(original); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	tmpFile.Close()
+
+	editor := os.Getenv("VISUAL")
+	if editor == "" {
+		editor = os.Getenv("EDITOR")
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	ui.PrintInfo(fmt.Sprintf("Opening %s in %s...", tmpPath, editor))
+	editCmd := exec.Command("sh", "-c", editor+" "+shellQuote(tmpPath))
+	editCmd.Stdin = os.Stdin
+	editCmd.Stdout = os.Stdout
+	editCmd.Stderr = os.Stderr
+	if err := editCmd.Run(); err != nil {
+		return fmt.Errorf("editor exited with error: %w", err)
+	}
+
+	updated, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return fmt.Errorf("failed to read edited file: %w", err)
+	}
+	if string(updated) == original {
+		ui.PrintInfo("No changes made")
+		return nil
+	}
+
+	if !globalYes {
+		confirmed, err := confirmPrompt("Apply changes to the server and redeploy?")
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			ui.PrintInfo("Changes discarded")
+			return nil
+		}
+	}
+
+	// Ensure trailing newline if non-empty
+	newContent := string(updated)
+	if newContent != "" && !strings.HasSuffix(newContent, "\n") {
+		newContent += "\n"
+	}
+	backupRemoteEnv(executor, targetPath)
+	return applyEnvFileAndRedeploy(executor, cfg, targetPath, newContent)
 }
 
 // updateEnvFile updates environment variables in the content string
@@ -301,6 +616,7 @@ func runEnvPush(cmd *cobra.Command, args []string) error {
 	}
 
 	targetPath := fmt.Sprintf("/var/www/%s/%s", cfg.AppName, targetFile)
+	backupRemoteEnv(executor, targetPath)
 	if err := executor.WriteFileSecure(targetPath, string(content)); err != nil {
 		return fmt.Errorf("failed to upload: %w", err)
 	}
@@ -367,6 +683,13 @@ func runEnvPull(cmd *cobra.Command, args []string) error {
 
 	// Write to local .env.prod with owner-only permissions
 	localPath := ".env.prod"
+	if existing, err := os.ReadFile(localPath); err == nil {
+		if err := os.WriteFile(localPath+".bak", existing, 0600); err != nil {
+			ui.PrintWarning(fmt.Sprintf("Could not back up existing %s: %v", localPath, err))
+		} else {
+			ui.PrintInfo(fmt.Sprintf("Backed up existing %s to %s.bak", localPath, localPath))
+		}
+	}
 	if err := os.WriteFile(localPath, []byte(content), 0600); err != nil {
 		return fmt.Errorf("failed to write %s: %w", localPath, err)
 	}
@@ -452,7 +775,11 @@ func runEnvDiff(cmd *cobra.Command, args []string) error {
 			fmt.Println(ui.Error(fmt.Sprintf("- %s (only on server)", key)))
 			hasChanges = true
 		} else if localVal != remoteVal {
-			fmt.Println(ui.Warning(fmt.Sprintf("≠ %s (values differ)", key)))
+			if envDiffReveal {
+				fmt.Println(ui.Warning(fmt.Sprintf("≠ %s (local: %s, server: %s)", key, localVal, remoteVal)))
+			} else {
+				fmt.Println(ui.Warning(fmt.Sprintf("≠ %s (values differ)", key)))
+			}
 			hasChanges = true
 		}
 	}

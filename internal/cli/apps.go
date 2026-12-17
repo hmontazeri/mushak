@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -18,6 +19,7 @@ var (
 	appsUser string
 	appsPort string
 	appsKey  string
+	appsJSON bool
 )
 
 var appsCmd = &cobra.Command{
@@ -37,14 +39,20 @@ func init() {
 	appsCmd.Flags().StringVar(&appsUser, "user", "", "SSH username")
 	appsCmd.Flags().StringVar(&appsPort, "port", "22", "SSH port")
 	appsCmd.Flags().StringVar(&appsKey, "key", "", "SSH key path")
+	appsCmd.Flags().BoolVar(&appsJSON, "json", false, "Output apps as JSON")
 }
 
 type appListRow struct {
-	App     string
-	Domain  string
-	SHA     string
-	Running int
-	Total   int
+	App     string `json:"app"`
+	Domain  string `json:"domain,omitempty"`
+	SHA     string `json:"sha,omitempty"`
+	Running int    `json:"running"`
+	Total   int    `json:"total"`
+}
+
+type appsOutput struct {
+	Server string       `json:"server"`
+	Apps   []appListRow `json:"apps"`
 }
 
 func runApps(cmd *cobra.Command, args []string) error {
@@ -140,6 +148,18 @@ done`
 		rows = append(rows, row)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].App < rows[j].App })
+	if rows == nil {
+		rows = []appListRow{}
+	}
+
+	if appsJSON {
+		encoded, err := json.MarshalIndent(appsOutput{Server: fmt.Sprintf("%s@%s", appsUser, appsHost), Apps: rows}, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(encoded))
+		return nil
+	}
 
 	ui.PrintHeader("Mushak Apps")
 	ui.PrintKeyValue("Server", fmt.Sprintf("%s@%s", appsUser, appsHost))
