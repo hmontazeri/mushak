@@ -2,10 +2,11 @@ package ssh
 
 import (
 	"fmt"
-	"io/ioutil"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -43,6 +44,7 @@ func NewClient(cfg Config) (*Client, error) {
 		User:            cfg.User,
 		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // TODO: Implement proper host key verification
+		Timeout:         15 * time.Second,
 	}
 
 	return &Client{
@@ -82,18 +84,31 @@ func getAuthMethods(keyPath, password string) ([]ssh.AuthMethod, error) {
 	}
 
 	// Try key-based auth
-	if keyPath == "" {
-		// Default to ~/.ssh/id_rsa
+	keyCandidates := []string{}
+	if keyPath != "" {
+		if expanded, err := expandHome(keyPath); err == nil {
+			keyPath = expanded
+		}
+		keyCandidates = append(keyCandidates, keyPath)
+	} else {
 		homeDir, err := os.UserHomeDir()
 		if err == nil {
-			keyPath = filepath.Join(homeDir, ".ssh", "id_rsa")
+			// Prefer modern key types; fall back to RSA for older servers.
+			keyCandidates = append(keyCandidates,
+				filepath.Join(homeDir, ".ssh", "id_ed25519"),
+				filepath.Join(homeDir, ".ssh", "id_ecdsa"),
+				filepath.Join(homeDir, ".ssh", "id_rsa"),
+			)
 		}
 	}
 
-	if keyPath != "" {
-		keyAuth, err := getKeyAuth(keyPath)
-		if err == nil {
+	for _, candidate := range keyCandidates {
+		if keyAuth, err := getKeyAuth(candidate); err == nil {
 			authMethods = append(authMethods, keyAuth)
+			// An explicitly provided key is the only file key we should try.
+			if keyPath != "" {
+				break
+			}
 		}
 	}
 
@@ -111,7 +126,7 @@ func getAuthMethods(keyPath, password string) ([]ssh.AuthMethod, error) {
 
 // getKeyAuth returns key-based authentication
 func getKeyAuth(keyPath string) (ssh.AuthMethod, error) {
-	key, err := ioutil.ReadFile(keyPath)
+	key, err := os.ReadFile(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("unable to read private key: %w", err)
 	}
@@ -126,8 +141,27 @@ func getKeyAuth(keyPath string) (ssh.AuthMethod, error) {
 
 // getAgentAuth returns SSH agent authentication if available
 func getAgentAuth() ssh.AuthMethod {
-	if sshAgent, err := net.Dial("unix", os.Getenv("SSH_AUTH_SOCK")); err == nil {
+	sock := os.Getenv("SSH_AUTH_SOCK")
+	if sock == "" {
+		return nil
+	}
+	if sshAgent, err := net.Dial("unix", sock); err == nil {
 		return ssh.PublicKeysCallback(agent.NewClient(sshAgent).Signers)
 	}
 	return nil
+}
+
+// expandHome expands a leading ~ in a path to the user's home directory.
+func expandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path, err
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return home + path[1:], nil
 }

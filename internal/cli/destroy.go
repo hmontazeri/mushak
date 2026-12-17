@@ -17,9 +17,9 @@ var destroyCmd = &cobra.Command{
 	Use:   "destroy",
 	Short: "Destroy an app and remove it from the server",
 	Long: `Destroy removes an app completely from the server:
-- Stops and removes all containers
+- Stops and removes all containers (app and persistent infrastructure)
 - Deletes the Git repository
-- Removes deployment files
+- Removes deployment files, volumes and Docker networks
 - Removes Caddy configuration
 - Removes local Git remote
 
@@ -49,16 +49,15 @@ func init() {
 
 func runDestroy(cmd *cobra.Command, args []string) error {
 	var cfg *config.DeployConfig
-	var err error
 
-	// Try to load config from .mushak/mushak.yaml
-	if destroyHost == "" || destroyUser == "" || destroyApp == "" {
-		cfg, err = config.LoadDeployConfig()
-		if err != nil {
-			return fmt.Errorf("failed to load config: %w\nPlease provide --host, --user, and --app flags", err)
-		}
+	// Try to load config from .mushak/mushak.yaml if present
+	loadedCfg, loadErr := config.LoadDeployConfig()
+	if loadErr == nil {
+		cfg = loadedCfg
+	}
 
-		// Use loaded config
+	// Fill missing flags from the stored deployment config
+	if cfg != nil {
 		if destroyHost == "" {
 			destroyHost = cfg.Host
 		}
@@ -67,6 +66,27 @@ func runDestroy(cmd *cobra.Command, args []string) error {
 		}
 		if destroyApp == "" {
 			destroyApp = cfg.AppName
+		}
+		if !cmd.Flags().Changed("port") && cfg.Port != "" {
+			destroyPort = cfg.Port
+		}
+		if destroyKey == "" {
+			destroyKey = cfg.KeyPath
+		}
+	}
+
+	if destroyHost == "" || destroyUser == "" || destroyApp == "" {
+		if cfg == nil && loadErr != nil {
+			return fmt.Errorf("failed to load config: %w\nPlease provide --host, --user, and --app flags", loadErr)
+		}
+		return fmt.Errorf("missing required server details. Please provide --host, --user, and --app flags")
+	}
+	if err := config.ValidateAppName(destroyApp); err != nil {
+		return err
+	}
+	if destroyKey != "" {
+		if expanded, err := expandPath(destroyKey); err == nil {
+			destroyKey = expanded
 		}
 	}
 
@@ -77,7 +97,8 @@ func runDestroy(cmd *cobra.Command, args []string) error {
 		"This will:",
 		"  - Stop and remove all containers",
 		"  - Delete the Git repository",
-		"  - Delete all deployment files",
+		"  - Delete all deployment files and volumes",
+		"  - Remove Docker networks",
 		"  - Remove Caddy configuration",
 		"  - Remove local Git remote",
 		"",
@@ -124,21 +145,44 @@ func runDestroy(cmd *cobra.Command, args []string) error {
 
 	executor := ssh.NewExecutor(sshClient)
 
-	// Stop and remove containers
+	// Stop and remove containers (app containers and static infrastructure containers)
 	ui.PrintInfo("Stopping containers...")
 
-	// Stop all mushak containers for this app
-	stopCmd := fmt.Sprintf("docker ps -a --format '{{.Names}}' | grep '^mushak-%s-' | xargs -r docker stop", destroyApp)
+	containerFilter := fmt.Sprintf("grep -E '^mushak-%s-|^%s_'", destroyApp, destroyApp)
+
+	stopCmd := fmt.Sprintf("docker ps -a --format '{{.Names}}' | %s | xargs -r docker stop", containerFilter)
 	if _, err := executor.Run(stopCmd); err != nil {
 		ui.PrintWarning(fmt.Sprintf("Failed to stop containers: %v", err))
 	}
 
-	removeCmd := fmt.Sprintf("docker ps -a --format '{{.Names}}' | grep '^mushak-%s-' | xargs -r docker rm", destroyApp)
+	removeCmd := fmt.Sprintf("docker ps -a --format '{{.Names}}' | %s | xargs -r docker rm", containerFilter)
 	if _, err := executor.Run(removeCmd); err != nil {
 		ui.PrintWarning(fmt.Sprintf("Failed to remove containers: %v", err))
 	}
 
 	ui.PrintSuccess("Containers stopped and removed")
+
+	// Remove Docker volumes belonging to this app
+	ui.PrintInfo("Removing Docker volumes...")
+	volumeCmd := fmt.Sprintf("docker volume ls -q | grep -E '^mushak-%s-' | xargs -r docker volume rm", destroyApp)
+	if _, err := executor.Run(volumeCmd); err != nil {
+		ui.PrintWarning(fmt.Sprintf("Failed to remove volumes: %v", err))
+	}
+
+	// Remove app network
+	networkName := fmt.Sprintf("mushak-%s-net", destroyApp)
+	if _, err := executor.Run(fmt.Sprintf("docker network rm %s", networkName)); err != nil {
+		// Network may not exist; ignore
+		_ = err
+	}
+	ui.PrintSuccess("Volumes and networks removed")
+
+	// Remove app images
+	ui.PrintInfo("Removing Docker images...")
+	imageCmd := fmt.Sprintf("docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^mushak-%s([:-]|$)' | xargs -r docker rmi -f", destroyApp)
+	if _, err := executor.Run(imageCmd); err != nil {
+		ui.PrintWarning(fmt.Sprintf("Failed to remove images: %v", err))
+	}
 
 	// Remove Git repository
 	ui.PrintInfo("Removing Git repository...")

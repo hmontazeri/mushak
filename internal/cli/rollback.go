@@ -45,22 +45,13 @@ func runRollback(cmd *cobra.Command, args []string) error {
 
 	// Connect SSH
 	ui.PrintInfo("Connecting to server...")
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
 	ui.PrintSuccess("Connected to server")
 	println()
-
-	executor := ssh.NewExecutor(client)
 
 	// List available versions
 	ui.PrintInfo("Fetching available versions...")
@@ -197,4 +188,3 @@ func showVersionsAndPrompt(executor *ssh.Executor, cfg *config.DeployConfig, ver
 	println()
 	return server.ExecuteRollback(executor, cfg, targetVersion.SHA)
 }
-

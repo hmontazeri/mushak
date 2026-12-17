@@ -5,14 +5,13 @@ import (
 
 	"github.com/hmontazeri/mushak/internal/config"
 	"github.com/hmontazeri/mushak/internal/server"
-	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/spf13/cobra"
 )
 
 var redeployCmd = &cobra.Command{
 	Use:   "redeploy",
-	Short: "Trigger a redeployment on structure",
+	Short: "Trigger a redeployment on server",
 	Long: `Trigger a redeployment of the current version on the server.
 This is useful if you want to restart the application or apply environment changes
 without pushing new code.`,
@@ -37,27 +36,21 @@ func runRedeploy(cmd *cobra.Command, args []string) error {
 
 	// Connect SSH
 	ui.PrintInfo("Connecting to server...")
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
 	ui.PrintSuccess("Connected to server")
 
-	executor := ssh.NewExecutor(client)
-
 	// Load application configuration
-	appCfg, _ := config.LoadConfig("mushak.yaml")
+	appCfg, err := config.LoadConfig("mushak.yaml")
+	if err != nil {
+		return fmt.Errorf("invalid mushak.yaml: %w", err)
+	}
 
 	// Update post-receive hook on server to ensure it has the latest logic/config
-	if err := UpdateServerHook(cfg, appCfg); err != nil {
+	if err := installHook(executor, cfg, appCfg, false); err != nil {
 		ui.PrintWarning(fmt.Sprintf("Failed to update deployment hook: %v", err))
 	}
 

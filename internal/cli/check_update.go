@@ -61,12 +61,19 @@ func CheckUpdateAsync() func() {
 	return func() {
 		select {
 		case res := <-done:
-			if res.err == nil {
-				current, _ := semver.Make(version.GetVersion())
-				latest, _ := semver.Make(res.version)
-				if latest.GT(current) {
-					fmt.Fprintf(os.Stderr, "\n\nUpdate available %s -> %s\nRun 'mushak upgrade' to update\n", current, latest)
-				}
+			if res.err != nil {
+				return
+			}
+			current, err := semver.Make(version.GetVersion())
+			if err != nil {
+				return
+			}
+			latest, err := semver.Make(res.version)
+			if err != nil {
+				return
+			}
+			if latest.GT(current) {
+				fmt.Fprintf(os.Stderr, "\n\nUpdate available %s -> %s\nRun 'mushak upgrade' to update\n", current, latest)
 			}
 		case <-time.After(500 * time.Millisecond):
 			// Don't wait too long at exit

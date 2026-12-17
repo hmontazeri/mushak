@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/hmontazeri/mushak/internal/config"
-	"github.com/hmontazeri/mushak/internal/hooks"
 	"github.com/hmontazeri/mushak/internal/server"
 	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
@@ -52,7 +51,7 @@ func init() {
 	initCmd.Flags().StringVar(&initDomain, "domain", "", "Domain name for the app")
 	initCmd.Flags().StringVar(&initApp, "app", "", "App name (default: current directory name)")
 	initCmd.Flags().StringVar(&initBranch, "branch", "main", "Git branch to deploy")
-	initCmd.Flags().StringVar(&initKey, "key", "", "SSH key path (default: ~/.ssh/id_rsa)")
+	initCmd.Flags().StringVar(&initKey, "key", "", "SSH key path (default: ~/.ssh/id_ed25519 or ~/.ssh/id_rsa)")
 	initCmd.Flags().StringVar(&initPort, "port", "22", "SSH port")
 }
 
@@ -83,7 +82,7 @@ func runInit(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to get current directory: %w", err)
 	}
-	defaultApp := filepath.Base(cwd)
+	defaultApp := config.SanitizeAppName(filepath.Base(cwd))
 
 	// Prompt for domain if not provided
 	if initDomain == "" {
@@ -113,6 +112,20 @@ func runInit(cmd *cobra.Command, args []string) error {
 	// Validate required fields
 	if initUser == "" || initHost == "" {
 		return fmt.Errorf("user and host are required. Usage: mushak init USER@HOST")
+	}
+	if err := config.ValidateAppName(initApp); err != nil {
+		return err
+	}
+	if err := config.ValidateDomain(initDomain); err != nil {
+		return err
+	}
+	if err := config.ValidateBranch(initBranch); err != nil {
+		return err
+	}
+	if initKey != "" {
+		if expanded, err := expandPath(initKey); err == nil {
+			initKey = expanded
+		}
 	}
 
 	// Print banner
@@ -160,14 +173,17 @@ func runInit(cmd *cobra.Command, args []string) error {
 	println()
 
 	// Setup Git repository
-	if err := server.SetupGitRepo(executor, initApp); err != nil {
+	if err := server.SetupGitRepo(executor, initApp, initBranch); err != nil {
 		return fmt.Errorf("failed to setup Git repo: %w", err)
 	}
 	println()
 
 	// Generate and install post-receive hook
-	hookScript := hooks.GeneratePostReceiveHook(initApp, initDomain, initBranch, false, 0, "", 0)
-	if err := server.InstallPostReceiveHook(executor, initApp, hookScript); err != nil {
+	if err := installHook(executor, &config.DeployConfig{
+		AppName: initApp,
+		Domain:  initDomain,
+		Branch:  initBranch,
+	}, nil, false); err != nil {
 		return fmt.Errorf("failed to install post-receive hook: %w", err)
 	}
 	println()
@@ -223,6 +239,8 @@ func runInit(cmd *cobra.Command, args []string) error {
 		Domain:     initDomain,
 		Branch:     initBranch,
 		RemoteName: remoteName,
+		Port:       initPort,
+		KeyPath:    initKey,
 	}
 
 	if err := config.SaveDeployConfig(deployConfig); err != nil {
@@ -264,6 +282,21 @@ func runInit(cmd *cobra.Command, args []string) error {
 func isGitRepo() bool {
 	cmd := exec.Command("git", "rev-parse", "--git-dir")
 	return cmd.Run() == nil
+}
+
+// expandPath expands a leading ~ in a path to the user's home directory.
+func expandPath(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path, err
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return home + path[1:], nil
 }
 
 // detectAndUploadEnvFile detects local env file and prompts user to upload
@@ -320,7 +353,7 @@ func detectAndUploadEnvFile(executor *ssh.Executor, appName string) (string, err
 	}
 
 	targetPath := fmt.Sprintf("/var/www/%s/%s", appName, targetFile)
-	if err := executor.WriteFileSudo(targetPath, string(content)); err != nil {
+	if err := executor.WriteFileSecure(targetPath, string(content)); err != nil {
 		return "", fmt.Errorf("failed to upload environment file: %w", err)
 	}
 

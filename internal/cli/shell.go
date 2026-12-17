@@ -37,12 +37,12 @@ func runShell(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("→ Connecting to %s@%s...\n", cfg.User, cfg.Host)
 
-	// Create SSH client
-	client, err := ssh.NewClient(ssh.Config{
-		Host:    cfg.Host,
-		User:    cfg.User,
-		KeyPath: shellKey,
-	})
+	// Create SSH client (flag overrides stored key path when provided)
+	sshCfg := sshConfigFromDeploy(cfg)
+	if shellKey != "" {
+		sshCfg.KeyPath = shellKey
+	}
+	client, err := ssh.NewClient(sshCfg)
 	if err != nil {
 		return fmt.Errorf("failed to create SSH client: %w", err)
 	}
@@ -61,11 +61,11 @@ func runShell(cmd *cobra.Command, args []string) error {
 	// 3. Infrastructure: <app>_<service> (e.g., bareagent_postgres)
 	// Prioritize the web service container
 	patterns := []string{
-		fmt.Sprintf("mushak-%s-.*-web$", cfg.AppName),  // Mushak override naming with web service
-		fmt.Sprintf("mushak-%s-.*-web-", cfg.AppName),  // Mushak compose naming with web service
-		fmt.Sprintf("mushak-%s-", cfg.AppName),         // Any Mushak container for this app
-		fmt.Sprintf("%s[_-]web", cfg.AppName),          // Infrastructure or legacy naming with web
-		fmt.Sprintf("%s[_-]", cfg.AppName),             // Any container for app
+		fmt.Sprintf("mushak-%s-.*-web$", cfg.AppName), // Mushak override naming with web service
+		fmt.Sprintf("mushak-%s-.*-web-", cfg.AppName), // Mushak compose naming with web service
+		fmt.Sprintf("mushak-%s-", cfg.AppName),        // Any Mushak container for this app
+		fmt.Sprintf("%s[_-]web", cfg.AppName),         // Infrastructure or legacy naming with web
+		fmt.Sprintf("%s[_-]", cfg.AppName),            // Any container for app
 	}
 
 	var containerID string
@@ -84,6 +84,10 @@ func runShell(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("→ Opening shell in container %s...\n", containerID)
 
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return fmt.Errorf("shell requires an interactive terminal")
+	}
+
 	// Set terminal to raw mode
 	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
 	if err != nil {
@@ -91,10 +95,8 @@ func runShell(cmd *cobra.Command, args []string) error {
 	}
 	defer term.Restore(int(os.Stdin.Fd()), oldState)
 
-	// Run interactive shell
-	dockerCmd := fmt.Sprintf("docker exec -it %s /bin/bash", containerID)
-	// Fallback to sh if bash fails? For now let's assume bash is available or let it fail.
-	// Users can typically control the base image.
+	// Run interactive shell (fall back to sh in minimal images)
+	dockerCmd := fmt.Sprintf("docker exec -it %s sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'", containerID)
 
 	if err := executor.RunInteractive(dockerCmd, os.Stdin, os.Stdout, os.Stderr); err != nil {
 		return fmt.Errorf("interactive session ended with error: %w", err)

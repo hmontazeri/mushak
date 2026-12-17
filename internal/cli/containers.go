@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/hmontazeri/mushak/internal/config"
-	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -35,26 +34,17 @@ func runContainers(cmd *cobra.Command, args []string) error {
 	println()
 
 	// Connect SSH
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
 
-	executor := ssh.NewExecutor(client)
-
-	// List containers matching the app name
-	// Format: NAME | STATUS | PORTS
+	// List running containers belonging to this app (app + static infra)
+	appPattern := fmt.Sprintf("^mushak-%s-|^%s_", cfg.AppName, cfg.AppName)
 	dockerCmd := fmt.Sprintf(
-		"docker ps --filter 'name=%s' --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'",
-		cfg.AppName,
+		"docker ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' | grep -E '%s' || true",
+		appPattern,
 	)
 
 	result, err := executor.Run(dockerCmd)
@@ -63,11 +53,12 @@ func runContainers(cmd *cobra.Command, args []string) error {
 	}
 
 	result = strings.TrimSpace(result)
-	if result == "" || result == "NAMES\tSTATUS\tPORTS" {
+	if result == "" {
 		ui.PrintWarning("No running containers found")
 		return nil
 	}
 
+	fmt.Printf("%-30s %s\n", "NAMES", "STATUS / PORTS")
 	fmt.Println(result)
 
 	return nil

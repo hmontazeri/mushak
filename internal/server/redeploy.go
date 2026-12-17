@@ -11,11 +11,16 @@ import (
 
 // TriggerRedeploy triggers a redeployment using the existing code on the server
 func TriggerRedeploy(executor *ssh.Executor, cfg *config.DeployConfig) error {
-	// Get SHA of current HEAD on server
-	shaCmd := fmt.Sprintf("git --git-dir=/var/repo/%s.git rev-parse HEAD", cfg.AppName)
+	// Get SHA of current deployed commit on the configured branch
+	shaCmd := fmt.Sprintf("git --git-dir=/var/repo/%s.git rev-parse refs/heads/%s", cfg.AppName, cfg.Branch)
 	sha, err := executor.Run(shaCmd)
 	if err != nil {
-		return fmt.Errorf("failed to get current deployed SHA: %w", err)
+		// Fall back to HEAD for repositories where the branch ref is missing
+		shaCmd = fmt.Sprintf("git --git-dir=/var/repo/%s.git rev-parse HEAD", cfg.AppName)
+		sha, err = executor.Run(shaCmd)
+		if err != nil {
+			return fmt.Errorf("failed to get current deployed SHA: %w", err)
+		}
 	}
 	sha = strings.TrimSpace(sha)
 

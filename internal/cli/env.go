@@ -3,13 +3,13 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/hmontazeri/mushak/internal/config"
-	"github.com/hmontazeri/mushak/internal/hooks"
 	"github.com/hmontazeri/mushak/internal/server"
-	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/hmontazeri/mushak/internal/utils"
 	"github.com/spf13/cobra"
@@ -66,7 +66,9 @@ Example:
 }
 
 var envPushDeploy bool
-	
+
+var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 func init() {
 	rootCmd.AddCommand(envCmd)
 	envCmd.AddCommand(envSetCmd)
@@ -77,7 +79,6 @@ func init() {
 	envPushCmd.Flags().BoolVarP(&envPushDeploy, "deploy", "d", false, "Trigger a redeployment after pushing environment file")
 }
 
-
 func runEnvSet(cmd *cobra.Command, args []string) error {
 	// Parse input args into map
 	updates := make(map[string]string)
@@ -86,7 +87,14 @@ func runEnvSet(cmd *cobra.Command, args []string) error {
 		if len(parts) != 2 {
 			return fmt.Errorf("invalid argument: %s. Must be KEY=VALUE", arg)
 		}
-		updates[parts[0]] = parts[1]
+		key := parts[0]
+		if !envKeyRe.MatchString(key) {
+			return fmt.Errorf("invalid environment variable name %q", key)
+		}
+		if strings.ContainsAny(parts[1], "\r\n") {
+			return fmt.Errorf("invalid value for %s: must not contain newlines", key)
+		}
+		updates[key] = parts[1]
 	}
 
 	// Load setup
@@ -102,22 +110,12 @@ func runEnvSet(cmd *cobra.Command, args []string) error {
 
 	// Connect SSH
 	ui.PrintInfo("Connecting to server...")
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-		// Default port/key handled by NewClient
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
 	ui.PrintSuccess("Connected to server")
-
-	executor := ssh.NewExecutor(client)
 
 	// Try .env.prod first, then .env (prefer .env.prod for production deployments)
 	envProdPath := fmt.Sprintf("/var/www/%s/.env.prod", cfg.AppName)
@@ -145,34 +143,20 @@ func runEnvSet(cmd *cobra.Command, args []string) error {
 
 	// Write back
 	ui.PrintInfo("Updating environment file...")
-	if err := executor.WriteFileSudo(targetPath, newContent); err != nil {
+	if err := executor.WriteFileSecure(targetPath, newContent); err != nil {
 		return fmt.Errorf("failed to write environment file: %w", err)
 	}
 	ui.PrintSuccess(fmt.Sprintf("Updated %s", targetPath))
 
 	// Load application configuration
-	appCfg, _ := config.LoadConfig("mushak.yaml")
-
-	// Resolve configuration with overrides
-	internalPort := cfg.InternalPort
-	if internalPort == 0 && appCfg != nil {
-		internalPort = appCfg.InternalPort
-	}
-
-	healthPath := cfg.HealthPath
-	if healthPath == "" && appCfg != nil {
-		healthPath = appCfg.HealthPath
-	}
-
-	healthTimeout := cfg.HealthTimeout
-	if healthTimeout == 0 && appCfg != nil {
-		healthTimeout = appCfg.HealthTimeout
+	appCfg, err := config.LoadConfig("mushak.yaml")
+	if err != nil {
+		return fmt.Errorf("invalid mushak.yaml: %w", err)
 	}
 
 	// Update deployment hook (to ensure it supports .env)
 	ui.PrintInfo("Updating deployment hook...")
-	hookScript := hooks.GeneratePostReceiveHook(cfg.AppName, cfg.Domain, cfg.Branch, false, internalPort, healthPath, healthTimeout)
-	if err := server.InstallPostReceiveHook(executor, cfg.AppName, hookScript); err != nil {
+	if err := installHook(executor, cfg, appCfg, false); err != nil {
 		return fmt.Errorf("failed to update hook: %w", err)
 	}
 	ui.PrintSuccess("Updated deployment hook")
@@ -208,12 +192,19 @@ func updateEnvFile(content string, updates map[string]string) string {
 			continue
 		}
 
+		// Support optional "export " prefix
+		prefix := ""
+		if strings.HasPrefix(trimmed, "export ") {
+			prefix = "export "
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+		}
+
 		// Check if line is KEY=VALUE
 		parts := strings.SplitN(trimmed, "=", 2)
 		if len(parts) == 2 {
-			key := parts[0]
+			key := strings.TrimSpace(parts[0])
 			if val, ok := updates[key]; ok {
-				newLines = append(newLines, fmt.Sprintf("%s=%s", key, val))
+				newLines = append(newLines, fmt.Sprintf("%s%s=%s", prefix, key, val))
 				seen[key] = true
 			} else {
 				// Keep existing
@@ -290,31 +281,27 @@ func runEnvPush(cmd *cobra.Command, args []string) error {
 	ui.PrintInfo(fmt.Sprintf("Uploading %d variable%s...", count, pluralizeEnv(count)))
 
 	// Connect SSH
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
 
-	executor := ssh.NewExecutor(client)
+	envProdPath := fmt.Sprintf("/var/www/%s/.env.prod", cfg.AppName)
+	baseName := filepath.Base(envFile)
 
-	// Determine target path
+	// Determine target path. The post-receive hook prefers .env.prod, so when
+	// pushing a plain .env file and .env.prod already exists on the server,
+	// update .env.prod (otherwise the upload would be silently ignored).
 	targetFile := ".env.prod"
-	if strings.Contains(envFile, ".env.production") {
-		targetFile = ".env.prod"
-	} else if envFile == ".env" {
-		targetFile = ".env"
+	if baseName == ".env" {
+		if exists, _ := executor.FileExists(envProdPath); !exists {
+			targetFile = ".env"
+		}
 	}
 
 	targetPath := fmt.Sprintf("/var/www/%s/%s", cfg.AppName, targetFile)
-	if err := executor.WriteFileSudo(targetPath, string(content)); err != nil {
+	if err := executor.WriteFileSecure(targetPath, string(content)); err != nil {
 		return fmt.Errorf("failed to upload: %w", err)
 	}
 
@@ -323,6 +310,13 @@ func runEnvPush(cmd *cobra.Command, args []string) error {
 	println()
 
 	if envPushDeploy {
+		appCfg, err := config.LoadConfig("mushak.yaml")
+		if err != nil {
+			return fmt.Errorf("invalid mushak.yaml: %w", err)
+		}
+		if err := installHook(executor, cfg, appCfg, false); err != nil {
+			ui.PrintWarning(fmt.Sprintf("Failed to update deployment hook: %v", err))
+		}
 		if err := server.TriggerRedeploy(executor, cfg); err != nil {
 			return err
 		}
@@ -346,20 +340,11 @@ func runEnvPull(cmd *cobra.Command, args []string) error {
 	println()
 
 	// Connect SSH
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
-
-	executor := ssh.NewExecutor(client)
 
 	// Try .env.prod first, then .env
 	envProdPath := fmt.Sprintf("/var/www/%s/.env.prod", cfg.AppName)
@@ -380,11 +365,12 @@ func runEnvPull(cmd *cobra.Command, args []string) error {
 
 	ui.PrintInfo(fmt.Sprintf("Downloading from %s...", sourcePath))
 
-	// Write to local .env.prod
+	// Write to local .env.prod with owner-only permissions
 	localPath := ".env.prod"
 	if err := os.WriteFile(localPath, []byte(content), 0600); err != nil {
 		return fmt.Errorf("failed to write %s: %w", localPath, err)
 	}
+	_ = os.Chmod(localPath, 0600)
 
 	count, _ := utils.CountEnvVars(localPath)
 	ui.PrintSuccess(fmt.Sprintf("Downloaded %d variable%s to %s", count, pluralizeEnv(count), localPath))
@@ -417,20 +403,11 @@ func runEnvDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	// Connect and read remote
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
-
-	executor := ssh.NewExecutor(client)
 
 	// Try .env.prod first, then .env
 	envProdPath := fmt.Sprintf("/var/www/%s/.env.prod", cfg.AppName)
@@ -446,17 +423,7 @@ func runEnvDiff(cmd *cobra.Command, args []string) error {
 	}
 
 	// Parse remote
-	remoteVars := make(map[string]string)
-	for _, line := range strings.Split(remoteContent, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) == 2 {
-			remoteVars[parts[0]] = parts[1]
-		}
-	}
+	remoteVars, _ := utils.ParseEnvString(remoteContent)
 
 	// Compare
 	allKeys := make(map[string]bool)

@@ -15,8 +15,8 @@ var updateCmd = &cobra.Command{
 	Use:     "upgrade",
 	Aliases: []string{"update"},
 	Short:   "Upgrade mushak to the latest version",
-	Long:  `Update checks for the latest release on GitHub and updates the binary if a newer version is available.`,
-	RunE:  runUpdate,
+	Long:    `Update checks for the latest release on GitHub and updates the binary if a newer version is available.`,
+	RunE:    runUpdate,
 }
 
 var updateCheck bool

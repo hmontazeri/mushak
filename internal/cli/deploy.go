@@ -4,16 +4,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/hmontazeri/mushak/internal/config"
-	"github.com/hmontazeri/mushak/internal/hooks"
-	"github.com/hmontazeri/mushak/internal/server"
 	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/hmontazeri/mushak/internal/utils"
 	"github.com/spf13/cobra"
 )
-
 
 var deployCmd = &cobra.Command{
 	Use:   "deploy",
@@ -73,18 +71,14 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("git remote '%s' not found. Please run 'mushak init' first", cfg.RemoteName)
 	}
 
-	// Check for environment files and prompt if needed
-	if err := checkAndUploadEnvFile(cfg); err != nil {
-		ui.PrintWarning(fmt.Sprintf("%v", err))
-	}
-
 	// Load application configuration (optional mushak.yaml in repo root)
-	appCfg, _ := config.LoadConfig("mushak.yaml")
-
-	// Update post-receive hook on server to ensure it has the latest logic
-	if err := UpdateServerHook(cfg, appCfg); err != nil {
-		ui.PrintWarning(fmt.Sprintf("Failed to update deployment hook: %v", err))
+	appCfg, err := config.LoadConfig("mushak.yaml")
+	if err != nil {
+		return fmt.Errorf("invalid mushak.yaml: %w", err)
 	}
+
+	// Single SSH connection: check/upload env file and update the deployment hook
+	prepareServer(cfg, appCfg)
 	println()
 
 	// Build push command
@@ -116,60 +110,33 @@ func getCurrentBranch() (string, error) {
 		return "", err
 	}
 
-	branch := string(output)
-	// Remove trailing newline
-	if len(branch) > 0 && branch[len(branch)-1] == '\n' {
-		branch = branch[:len(branch)-1]
-	}
-
-	return branch, nil
+	return strings.TrimSpace(string(output)), nil
 }
 
-// UpdateServerHook updates the post-receive hook on the server
-func UpdateServerHook(cfg *config.DeployConfig, appCfg *config.AppConfig) error {
-	ui.PrintInfo("Updating deployment hook...")
-
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+// prepareServer checks/uploads the env file and refreshes the deployment hook
+// on the server using a single SSH connection.
+func prepareServer(cfg *config.DeployConfig, appCfg *config.AppConfig) {
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		ui.PrintWarning(fmt.Sprintf("Could not prepare server before push: %v", err))
+		return
 	}
 	defer client.Close()
 
-	executor := ssh.NewExecutor(client)
-
-	// Resolve configuration with overrides
-	internalPort := cfg.InternalPort
-	if internalPort == 0 && appCfg != nil {
-		internalPort = appCfg.InternalPort
+	if err := checkAndUploadEnvFile(executor, cfg); err != nil {
+		ui.PrintWarning(fmt.Sprintf("%v", err))
 	}
 
-	healthPath := cfg.HealthPath
-	if healthPath == "" && appCfg != nil {
-		healthPath = appCfg.HealthPath
+	ui.PrintInfo("Updating deployment hook...")
+	if err := installHook(executor, cfg, appCfg, deployNoCache); err != nil {
+		ui.PrintWarning(fmt.Sprintf("Failed to update deployment hook: %v", err))
+	} else {
+		ui.PrintSuccess("Deployment hook updated")
 	}
-
-	healthTimeout := cfg.HealthTimeout
-	if healthTimeout == 0 && appCfg != nil {
-		healthTimeout = appCfg.HealthTimeout
-	}
-
-	hookScript := hooks.GeneratePostReceiveHook(cfg.AppName, cfg.Domain, cfg.Branch, deployNoCache, internalPort, healthPath, healthTimeout)
-	if err := server.InstallPostReceiveHook(executor, cfg.AppName, hookScript); err != nil {
-		return fmt.Errorf("failed to install post-receive hook: %w", err)
-	}
-
-	return nil
 }
 
 // checkAndUploadEnvFile checks if env file exists on server, if not prompts to upload local
-func checkAndUploadEnvFile(cfg *config.DeployConfig) error {
+func checkAndUploadEnvFile(executor *ssh.Executor, cfg *config.DeployConfig) error {
 	// Check if local env file exists
 	localEnvFile, err := utils.DetectLocalEnvFile()
 	if err != nil {
@@ -177,92 +144,74 @@ func checkAndUploadEnvFile(cfg *config.DeployConfig) error {
 		return nil
 	}
 
-	// Connect to server to check if env file exists
-	sshClient, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := sshClient.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
-	}
-	defer sshClient.Close()
-
-	executor := ssh.NewExecutor(sshClient)
-
 	// Check if .env.prod or .env exists on server
 	envProdPath := fmt.Sprintf("/var/www/%s/.env.prod", cfg.AppName)
 	envPath := fmt.Sprintf("/var/www/%s/.env", cfg.AppName)
 
-	_, errProd := executor.Run(fmt.Sprintf("test -f %s", envProdPath))
-	_, errEnv := executor.Run(fmt.Sprintf("test -f %s", envPath))
+	envStatus, _ := executor.Run(fmt.Sprintf("if [ -f %s ]; then echo prod; elif [ -f %s ]; then echo env; fi", envProdPath, envPath))
 
-	// If both checks fail, env file doesn't exist on server
-	if errProd != nil && errEnv != nil {
-		// Server has no env file, but we have one locally
-		count, _ := utils.CountEnvVars(localEnvFile)
-		if count == 0 {
-			return nil
-		}
-
-		// Get preview of variables
-		keys, _ := utils.GetEnvVarKeys(localEnvFile)
-		preview := ""
-		if len(keys) > 0 {
-			displayKeys := keys
-			if len(keys) > 3 {
-				displayKeys = keys[:3]
-			}
-			preview = fmt.Sprintf(" (%s", displayKeys[0])
-			for i := 1; i < len(displayKeys); i++ {
-				preview += ", " + displayKeys[i]
-			}
-			if len(keys) > 3 {
-				preview += fmt.Sprintf(", +%d more", len(keys)-3)
-			}
-			preview += ")"
-		}
-
-		ui.PrintWarning("No environment file found on server")
-		ui.PrintSuccess(fmt.Sprintf("Found local %s with %d variable%s%s", localEnvFile, count, pluralize(count), preview))
-
-		// Prompt user
-		confirmed, err := utils.Confirm("→ Upload to server?")
-		if err != nil || !confirmed {
-			ui.PrintInfo("Skipped. Use 'mushak env push' to upload later")
-			return nil
-		}
-
-		// Read and upload
-		content, err := os.ReadFile(localEnvFile)
-		if err != nil {
-			return fmt.Errorf("failed to read %s: %w", localEnvFile, err)
-		}
-
-		// Determine target (prefer .env.prod)
-		targetFile := ".env.prod"
-		if localEnvFile == ".env" {
-			targetFile = ".env"
-		}
-
-		targetPath := fmt.Sprintf("/var/www/%s/%s", cfg.AppName, targetFile)
-		if err := executor.WriteFileSudo(targetPath, string(content)); err != nil {
-			return fmt.Errorf("failed to upload: %w", err)
-		}
-
-		ui.PrintSuccess(fmt.Sprintf("Uploaded %s to server", localEnvFile))
-	} else {
-		// Env file exists on server
-		if errProd == nil {
+	// If env file exists on server, do nothing
+	if strings.TrimSpace(envStatus) != "" {
+		if strings.TrimSpace(envStatus) == "prod" {
 			ui.PrintSuccess("Environment file: .env.prod")
 		} else {
 			ui.PrintSuccess("Environment file: .env")
 		}
+		return nil
 	}
 
+	// Server has no env file, but we have one locally
+	count, _ := utils.CountEnvVars(localEnvFile)
+	if count == 0 {
+		return nil
+	}
+
+	// Get preview of variables
+	keys, _ := utils.GetEnvVarKeys(localEnvFile)
+	preview := ""
+	if len(keys) > 0 {
+		displayKeys := keys
+		if len(keys) > 3 {
+			displayKeys = keys[:3]
+		}
+		preview = fmt.Sprintf(" (%s", displayKeys[0])
+		for i := 1; i < len(displayKeys); i++ {
+			preview += ", " + displayKeys[i]
+		}
+		if len(keys) > 3 {
+			preview += fmt.Sprintf(", +%d more", len(keys)-3)
+		}
+		preview += ")"
+	}
+
+	ui.PrintWarning("No environment file found on server")
+	ui.PrintSuccess(fmt.Sprintf("Found local %s with %d variable%s%s", localEnvFile, count, pluralize(count), preview))
+
+	// Prompt user
+	confirmed, err := utils.Confirm("→ Upload to server?")
+	if err != nil || !confirmed {
+		ui.PrintInfo("Skipped. Use 'mushak env push' to upload later")
+		return nil
+	}
+
+	// Read and upload
+	content, err := os.ReadFile(localEnvFile)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", localEnvFile, err)
+	}
+
+	// Determine target (prefer .env.prod)
+	targetFile := ".env.prod"
+	if localEnvFile == ".env" {
+		targetFile = ".env"
+	}
+
+	targetPath := fmt.Sprintf("/var/www/%s/%s", cfg.AppName, targetFile)
+	if err := executor.WriteFileSecure(targetPath, string(content)); err != nil {
+		return fmt.Errorf("failed to upload: %w", err)
+	}
+
+	ui.PrintSuccess(fmt.Sprintf("Uploaded %s to server", localEnvFile))
 	return nil
 }
 

@@ -43,12 +43,12 @@ func runLogs(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("→ Connecting to %s@%s...\n", cfg.User, cfg.Host)
 
-	// Create SSH client
-	client, err := ssh.NewClient(ssh.Config{
-		Host:    cfg.Host,
-		User:    cfg.User,
-		KeyPath: logsKey,
-	})
+	// Create SSH client (flag overrides stored key path when provided)
+	sshCfg := sshConfigFromDeploy(cfg)
+	if logsKey != "" {
+		sshCfg.KeyPath = logsKey
+	}
+	client, err := ssh.NewClient(sshCfg)
 	if err != nil {
 		return fmt.Errorf("failed to create SSH client: %w", err)
 	}
@@ -79,7 +79,7 @@ func runLogs(cmd *cobra.Command, args []string) error {
 		// If specific container requested, prioritize it
 		// We add patterns to match the container name loosely
 		customPatterns := []string{
-			logsContainer,                                      // Exact name
+			logsContainer, // Exact name
 			fmt.Sprintf("mushak-%s-.*-%s", cfg.AppName, logsContainer), // Mushak service name
 			fmt.Sprintf("%s[_-]%s", cfg.AppName, logsContainer),        // Infra service name
 		}

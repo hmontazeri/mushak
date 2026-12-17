@@ -2,10 +2,10 @@
 # Place this file as mushak.yaml in your project root (optional)
 
 # Port your application listens on inside the container
-# Default: 80
+# Default: 80 (or auto-detected from Dockerfile EXPOSE / compose ports)
 internal_port: 3000
 
-# Health check endpoint path
+# Health check endpoint path (must start with /)
 # Mushak will poll this path to verify your app is running
 # Default: /
 health_path: /api/health
@@ -13,3 +13,19 @@ health_path: /api/health
 # Maximum time (in seconds) to wait for health check to pass
 # Default: 30
 health_timeout: 60
+
+# Optional: which docker-compose service Mushak routes traffic to
+# Default: auto-detect a service with "web" in its name, otherwise first service
+# service_name: web
+
+# Optional: services that should never be rebuilt/restarted on redeploy
+# (auto-detected infrastructure images like postgres/redis are always kept)
+# persistent_services:
+#   - postgres
+#   - redis
+
+# Build cache pruning limit
+# A duration (e.g. 24h) prunes cache older than that;
+# a size (e.g. 10GB) keeps that much build cache.
+# Default: 24h
+cache_limit: 24h

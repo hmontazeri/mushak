@@ -30,6 +30,12 @@ persistent_services:
   - postgres
   - redis
   - custom-database
+
+# Docker BuildKit cache limit.
+# A duration (e.g. 24h) prunes cache older than that; a size (e.g. 10GB)
+# keeps at most that much build cache.
+# Default: 24h
+cache_limit: 24h
 ```
 
 ### Persistent Services

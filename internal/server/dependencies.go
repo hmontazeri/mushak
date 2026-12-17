@@ -60,11 +60,30 @@ func InstallDocker(executor *ssh.Executor) error {
 
 	// Check if docker is installed
 	if _, err := executor.Run("which docker"); err == nil {
+		// Older installs may lack the Compose v2 plugin
+		if _, composeErr := executor.Run("docker compose version"); composeErr != nil {
+			ui.PrintInfo("Installing Docker Compose plugin...")
+			if _, err := executor.RunSudo("apt-get update -qq"); err == nil {
+				// Try the official plugin package first, then the distro package
+				if _, err := executor.RunSudo("DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin"); err != nil {
+					if _, err := executor.RunSudo("DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2"); err != nil {
+						ui.PrintWarning("Could not install Docker Compose plugin automatically. Please install it for docker-compose projects.")
+					}
+				}
+			}
+			if _, composeErr := executor.Run("docker compose version"); composeErr != nil {
+				ui.PrintWarning("Docker Compose plugin is not available; Dockerfile deployments will still work")
+			}
+		}
 		ui.PrintSuccess("Docker already installed")
 		return nil
 	}
 
 	ui.PrintInfo("Installing Docker...")
+
+	if _, err := executor.RunSudo("apt-get update -qq"); err != nil {
+		return fmt.Errorf("failed to update package list: %w", err)
+	}
 
 	// Install prerequisites
 	prereqs := []string{
@@ -79,10 +98,18 @@ func InstallDocker(executor *ssh.Executor) error {
 		return fmt.Errorf("failed to install prerequisites: %w", err)
 	}
 
+	// Detect the Linux distribution (Ubuntu or Debian) for Docker's repo
+	osID := "ubuntu"
+	if out, err := executor.Run("sh -c '. /etc/os-release && echo $ID'"); err == nil {
+		if id := strings.TrimSpace(out); id == "debian" || id == "ubuntu" {
+			osID = id
+		}
+	}
+
 	// Add Docker's official GPG key
 	commands := []string{
 		"mkdir -p /etc/apt/keyrings",
-		"curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg",
+		"curl -fsSL https://download.docker.com/linux/" + osID + "/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg",
 		"chmod a+r /etc/apt/keyrings/docker.gpg",
 	}
 
@@ -93,7 +120,7 @@ func InstallDocker(executor *ssh.Executor) error {
 	}
 
 	// Set up the repository
-	repoCmd := `echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null`
+	repoCmd := fmt.Sprintf(`echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/%s $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null`, osID)
 	if _, err := executor.RunSudo(repoCmd); err != nil {
 		return fmt.Errorf("failed to add Docker repository: %w", err)
 	}
@@ -123,7 +150,7 @@ func InstallDocker(executor *ssh.Executor) error {
 	}
 
 	// Add user to docker group
-	if _, err := executor.RunSudo("usermod -aG docker $USER"); err != nil {
+	if _, err := executor.RunSudo(`usermod -aG docker "$(id -un)"`); err != nil {
 		// Not critical, user can run docker with sudo
 		ui.PrintWarning("Could not add user to docker group")
 	}
@@ -137,7 +164,7 @@ func ConfigureDockerGC(executor *ssh.Executor) error {
 	ui.PrintInfo("Configuring Docker BuildKit GC...")
 
 	daemonJsonPath := "/etc/docker/daemon.json"
-	
+
 	// Check if daemon.json already exists
 	exists := false
 	if _, err := executor.Run(fmt.Sprintf("ls %s", daemonJsonPath)); err == nil {
@@ -159,14 +186,14 @@ func ConfigureDockerGC(executor *ssh.Executor) error {
 }`
 
 	if exists {
-		// If it exists, we don't want to blindly overwrite it. 
+		// If it exists, we don't want to blindly overwrite it.
 		// For now, we'll just check if "builder" is already there.
 		content, err := executor.RunSudo(fmt.Sprintf("cat %s", daemonJsonPath))
 		if err == nil && strings.Contains(content, "\"builder\"") {
 			ui.PrintInfo("Docker builder configuration already exists, skipping...")
 			return nil
 		}
-		
+
 		// If it exists but no builder config, we'd need to merge JSON which is complex via SSH.
 		// For simplicity in Mushak, we'll just inform the user if we can't easily merge.
 		ui.PrintWarning("Custom /etc/docker/daemon.json exists. Please manually add 'builder' GC config.")
@@ -178,12 +205,11 @@ func ConfigureDockerGC(executor *ssh.Executor) error {
 		return fmt.Errorf("failed to write daemon.json: %w", err)
 	}
 
-	// Reload docker to apply changes
-	if _, err := executor.RunSudo("systemctl reload docker"); err != nil {
-		// Some systems might not support reload for daemon.json changes, try restart
-		if _, err := executor.RunSudo("systemctl restart docker"); err != nil {
-			return fmt.Errorf("failed to restart docker after config change: %w", err)
-		}
+	// Reload docker to apply changes. Docker only re-reads builder GC config
+	// on restart; this runs right after a fresh install when no containers
+	// are running yet.
+	if _, err := executor.RunSudo("systemctl restart docker"); err != nil {
+		return fmt.Errorf("failed to restart docker after config change: %w", err)
 	}
 
 	ui.PrintSuccess("Docker BuildKit GC configured (10GB limit)")
@@ -201,6 +227,11 @@ func InstallCaddy(executor *ssh.Executor) error {
 	}
 
 	ui.PrintInfo("Installing Caddy...")
+
+	// Ensure package lists are present before installing prerequisites
+	if _, err := executor.RunSudo("apt-get update -qq"); err != nil {
+		return fmt.Errorf("failed to update package list: %w", err)
+	}
 
 	// Install prerequisites
 	if _, err := executor.RunSudo("DEBIAN_FRONTEND=noninteractive apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl"); err != nil {
@@ -229,13 +260,20 @@ func InstallCaddy(executor *ssh.Executor) error {
 		return fmt.Errorf("failed to install Caddy: %w", err)
 	}
 
-	// Start Caddy service
-	if _, err := executor.RunSudo("systemctl start caddy"); err != nil {
-		return fmt.Errorf("failed to start Caddy: %w", err)
+	// Ensure the multi-app Caddyfile exists before starting the service so
+	// Caddy does not fail to start on minimal systems without a Caddyfile.
+	if err := InitializeCaddyMultiApp(executor); err != nil {
+		return fmt.Errorf("failed to initialize Caddy configuration: %w", err)
 	}
 
-	if _, err := executor.RunSudo("systemctl enable caddy"); err != nil {
-		return fmt.Errorf("failed to enable Caddy: %w", err)
+	// Start Caddy service
+	if _, err := executor.RunSudo("systemctl enable --now caddy"); err != nil {
+		if _, err := executor.RunSudo("systemctl start caddy"); err != nil {
+			return fmt.Errorf("failed to start Caddy: %w", err)
+		}
+		if _, err := executor.RunSudo("systemctl enable caddy"); err != nil {
+			return fmt.Errorf("failed to enable Caddy: %w", err)
+		}
 	}
 
 	ui.PrintSuccess("Caddy installed")

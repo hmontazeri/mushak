@@ -25,9 +25,13 @@ func ParseEnvFile(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseEnvString(string(content))
+}
 
+// ParseEnvString parses .env content and returns a map of key-value pairs
+func ParseEnvString(content string) (map[string]string, error) {
 	vars := make(map[string]string)
-	lines := strings.Split(string(content), "\n")
+	lines := strings.Split(content, "\n")
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -35,6 +39,11 @@ func ParseEnvFile(path string) (map[string]string, error) {
 		// Skip empty lines and comments
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+
+		// Support optional "export " prefix
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
 		}
 
 		// Parse KEY=VALUE

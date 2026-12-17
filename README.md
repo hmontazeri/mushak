@@ -111,7 +111,9 @@ Visit `https://app.example.com` (make sure DNS is configured)
 ### Optional `mushak.yaml` in Your Project
 
 ```yaml
-# Port your app listens on inside the container
+# mushak.yaml
+
+# Port your app listens on inside the container (also auto-detected from Dockerfile EXPOSE)
 internal_port: 3000
 
 # Health check endpoint
@@ -119,7 +121,19 @@ health_path: /api/health
 
 # Health check timeout in seconds
 health_timeout: 60
+
+# Optional: docker-compose service to expose (defaults to a service containing "web")
+# service_name: web
+
+# Optional: extra services to keep running across deployments
+# persistent_services:
+#   - postgres
+
+# Build cache limit: duration (e.g. 24h) or storage size (e.g. 10GB)
+# cache_limit: 24h
 ```
+
+Mushak remembers the SSH port and key path from `mushak init` in `.mushak/mushak.yaml`, so later commands (`deploy`, `redeploy`, `env`, `rollback`, `logs`, `shell`, `containers`, `destroy`) reconnect to the same server automatically.
 
 ## Commands
 
@@ -170,12 +184,12 @@ mushak destroy
 - `--app`: App name (optional if config exists)
 - `--force`: Skip confirmation prompt
 
-### `mushak update`
+### `mushak upgrade` (alias: `mushak update`)
 
 Update mushak to the latest version.
 
 ```bash
-mushak update
+mushak upgrade
 ```
 
 **Flags:**

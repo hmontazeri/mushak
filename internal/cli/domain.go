@@ -6,9 +6,7 @@ import (
 	"strconv"
 
 	"github.com/hmontazeri/mushak/internal/config"
-	"github.com/hmontazeri/mushak/internal/hooks"
 	"github.com/hmontazeri/mushak/internal/server"
-	"github.com/hmontazeri/mushak/internal/ssh"
 	"github.com/hmontazeri/mushak/internal/ui"
 	"github.com/hmontazeri/mushak/internal/utils"
 	"github.com/spf13/cobra"
@@ -37,8 +35,8 @@ func init() {
 
 func runDomain(cmd *cobra.Command, args []string) error {
 	newDomain := args[0]
-	if newDomain == "" {
-		return fmt.Errorf("domain cannot be empty")
+	if err := config.ValidateDomain(newDomain); err != nil {
+		return err
 	}
 
 	// Load deployment configuration
@@ -70,62 +68,38 @@ func runDomain(cmd *cobra.Command, args []string) error {
 
 	// Connect to server
 	ui.PrintInfo("Connecting to server...")
-	client, err := ssh.NewClient(ssh.Config{
-		Host: cfg.Host,
-		User: cfg.User,
-	})
+	client, executor, err := connectDeploy(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create SSH client: %w", err)
-	}
-
-	if err := client.Connect(); err != nil {
-		return fmt.Errorf("failed to connect to server: %w", err)
+		return err
 	}
 	defer client.Close()
 	ui.PrintSuccess("Connected to server")
 
-	executor := ssh.NewExecutor(client)
-
-	// Read existing Caddy config to get the current port
+	// Read existing Caddy config to get the current port. Before the first
+	// deployment the placeholder config has no reverse_proxy block; in that
+	// case skip the live Caddy update and only update local config + hook.
 	caddyConfigPath := fmt.Sprintf("/etc/caddy/apps/%s.caddy", cfg.AppName)
 	caddyConfig, err := executor.Run(fmt.Sprintf("cat %s", caddyConfigPath))
-	if err != nil {
-		return fmt.Errorf("failed to read existing Caddy config: %w", err)
-	}
-
-	port, err := getPortFromCaddyConfig(caddyConfig)
-	if err != nil {
-		return fmt.Errorf("failed to determine running port: %w", err)
-	}
-
-	// Update Caddy config
-	if err := server.CreateAppCaddyConfig(executor, cfg.AppName, newDomain, port); err != nil {
-		return fmt.Errorf("failed to update Caddy config: %w", err)
+	if err == nil {
+		port, portErr := getPortFromCaddyConfig(caddyConfig)
+		if portErr != nil {
+			ui.PrintInfo("No active proxy configuration yet; Caddy will be updated on first deploy")
+		} else if err := server.CreateAppCaddyConfig(executor, cfg.AppName, newDomain, port); err != nil {
+			return fmt.Errorf("failed to update Caddy config: %w", err)
+		}
+	} else {
+		ui.PrintInfo("No Caddy configuration found yet; it will be created on first deploy")
 	}
 
 	// Load application configuration
-	appCfg, _ := config.LoadConfig("mushak.yaml")
-
-	// Resolve configuration with overrides
-	internalPort := cfg.InternalPort
-	if internalPort == 0 && appCfg != nil {
-		internalPort = appCfg.InternalPort
-	}
-
-	healthPath := cfg.HealthPath
-	if healthPath == "" && appCfg != nil {
-		healthPath = appCfg.HealthPath
-	}
-
-	healthTimeout := cfg.HealthTimeout
-	if healthTimeout == 0 && appCfg != nil {
-		healthTimeout = appCfg.HealthTimeout
+	appCfg, err := config.LoadConfig("mushak.yaml")
+	if err != nil {
+		return fmt.Errorf("invalid mushak.yaml: %w", err)
 	}
 
 	// Update post-receive hook
 	ui.PrintInfo("Updating deployment hook...")
-	hookScript := hooks.GeneratePostReceiveHook(cfg.AppName, newDomain, cfg.Branch, false, internalPort, healthPath, healthTimeout)
-	if err := server.InstallPostReceiveHook(executor, cfg.AppName, hookScript); err != nil {
+	if err := installHook(executor, cfg, appCfg, false); err != nil {
 		return fmt.Errorf("failed to install post-receive hook: %w", err)
 	}
 
