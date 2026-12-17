@@ -1,10 +1,14 @@
 import { defineConfig } from 'vitepress'
 
+const base = '/mushak/'
+
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
   title: "Mushak",
   description: "Mushak (Persian for Rocket) is a zero-config deployment tool for your own server.",
-  head: [['link', { rel: 'icon', href: '/logo-mushak.svg' }]],
+  // GitHub Pages project site: https://hmontazeri.github.io/mushak/
+  base,
+  head: [['link', { rel: 'icon', href: `${base}logo-mushak.svg` }]],
   themeConfig: {
     // https://vitepress.dev/reference/default-theme-config
     logo: '/logo-mushak.svg',

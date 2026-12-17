@@ -540,7 +540,7 @@ Built with:
 ## Support
 
 - GitHub Issues: [github.com/hmontazeri/mushak/issues](https://github.com/hmontazeri/mushak/issues)
-- Documentation: [github.com/hmontazeri/mushak/wiki](https://github.com/hmontazeri/mushak/wiki)
+- Documentation: [hmontazeri.github.io/mushak](https://hmontazeri.github.io/mushak/)
 
 ## Supporting My Work
 
