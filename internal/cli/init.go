@@ -251,7 +251,7 @@ func runInit(cmd *cobra.Command, args []string) error {
 	internalPort := utils.DetectInternalPort()
 	if internalPort > 0 && internalPort != 80 {
 		ui.PrintInfo(fmt.Sprintf("Detected internal port: %d", internalPort))
-		confirmed, err := utils.Confirm(fmt.Sprintf("→ Use %d as internal port?", internalPort))
+		confirmed, err := confirmPrompt(fmt.Sprintf("→ Use %d as internal port?", internalPort))
 		if err == nil && confirmed {
 			appCfg := config.DefaultConfig()
 			appCfg.InternalPort = internalPort
@@ -373,7 +373,7 @@ func getEnvVarKeys(path string) ([]string, error) {
 }
 
 func confirmEnvUpload() (bool, error) {
-	return utils.Confirm("→ Upload to server?")
+	return confirmPrompt("→ Upload to server?")
 }
 
 // splitUserHost parses USER@HOST format and returns [user, host]

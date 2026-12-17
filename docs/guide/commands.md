@@ -45,7 +45,48 @@ mushak deploy [flags]
 **Flags:**
 - `--force`, `-f`: Force push to the git remote. Useful if history diverged.
 - `--no-cache`: Force a rebuild of the application without using usage of Docker cache.
-- `--branch`: Deploy a specific local branch instead of the current one.
+- `--dry-run`: Show the preflight summary without triggering a deployment.
+- Also respects global `--yes` / `-y` for non-interactive use.
+
+## mushak status
+
+Show the current deployment status for the app.
+
+```bash
+mushak status [--json]
+```
+
+Displays deployed commit, last deployment details, running containers, env file,
+Caddy service status and configured domain.
+
+## mushak doctor
+
+Run local, DNS and server diagnostics.
+
+```bash
+mushak doctor
+```
+
+Checks configuration, git remote, `mushak.yaml`, env files, DNS resolution, SSH,
+Docker/Compose, Caddy, deploy hook, containers, server env file and disk usage.
+
+## mushak releases
+
+List the deployment history newest first.
+
+```bash
+mushak releases [--limit N] [--json]
+```
+
+## mushak apps
+
+List all Mushak applications on a server.
+
+```bash
+mushak apps [USER@HOST] [--host ... --user ... --port ... --key ...]
+```
+
+Uses `.mushak/mushak.yaml` from the current directory when present.
 
 ## mushak env
 
@@ -169,9 +210,12 @@ mushak logs [flags]
 
 **Flags:**
 - `--tail`, `-n`: Number of lines to show (default "100").
-- `--follow`, `-f`: Follow log output (default true).
+- `--follow`, `-f`: Follow log output (default false; use `-f` to stream).
 - `--container`, `-c`: Filter logs by container name (use `mushak containers` to list available names).
-- `--key`: Path to SSH key (default `~/.ssh/id_rsa`).
+- `--service`: Select a service by name (alias for `--container`).
+- `--since`: Show logs since a timestamp or duration (e.g. `10m`).
+- `--timestamps`: Show timestamps in log output.
+- `--key`: Path to SSH key (default `~/.ssh/id_ed25519` or `~/.ssh/id_rsa`).
 
 ## mushak containers
 
@@ -241,7 +285,7 @@ mushak rollback -1
 
 **Note:** Only versions with cached images can be rolled back to. Mushak automatically keeps the last 3 images for rollback support.
 
-## mushak shell
+## mushak shell (alias: mushak exec)
 
 Opens an interactive bash/shell session directly inside the running application container. This is useful for debugging issues, inspecting files, or checking environment variables in the production environment.
 

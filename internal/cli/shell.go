@@ -16,8 +16,9 @@ var (
 )
 
 var shellCmd = &cobra.Command{
-	Use:   "shell",
-	Short: "Open an interactive shell in the application container",
+	Use:     "shell",
+	Aliases: []string{"exec"},
+	Short:   "Open an interactive shell in the application container",
 	Long: `Open an interactive bash/shell session directly to the running application container.
 This allows you to inspect the container environment, run commands, and debug issues interactively.`,
 	RunE: withTimer(runShell),

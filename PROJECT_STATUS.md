@@ -8,9 +8,13 @@ your own Linux server (Docker/Docker Compose + Caddy).
 | Command | Description |
 | --- | --- |
 | `mushak init USER@HOST` | Install Docker/Git/Caddy, create bare repo, install deploy hook, configure Caddy multi-app, add local git remote |
-| `mushak deploy` | Push current commit to the configured branch and deploy |
+| `mushak deploy` | Push current commit to the configured branch and deploy (preflight, `--dry-run`, `--yes`) |
+| `mushak status` | Show deployed commit, containers, env, Caddy and domain status (`--json`) |
+| `mushak doctor` | Run local, DNS and server diagnostics |
+| `mushak releases` | List deployment history with commit subjects and cached images (`--json`) |
+| `mushak apps` | List all Mushak apps on a server |
 | `mushak redeploy` | Redeploy the current server commit (also used after env/config changes) |
-| `mushak rollback [sha]` | List or roll back to a previous deployment |
+| `mushak rollback [sha]` | List (interactive picker) or roll back to a previous deployment |
 | `mushak env set/push/pull/diff` | Manage `.env.prod`/`.env` on the server |
 | `mushak domain NEW_DOMAIN` | Update Caddy + deploy hook + local config |
 | `mushak logs` / `mushak shell` / `mushak containers` | Inspect the running app |

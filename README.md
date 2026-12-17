@@ -161,7 +161,9 @@ mushak init user@server.com --domain app.com --app myapp --branch main
 
 ### `mushak deploy`
 
-Deploy the current branch to the server.
+Deploy the current branch to the server. Before pushing, Mushak shows a preflight
+summary (commit, branch, working tree) and asks for confirmation if you are on a
+different branch or have uncommitted changes.
 
 ```bash
 mushak deploy
@@ -169,6 +171,49 @@ mushak deploy
 
 **Flags:**
 - `-f, --force`: Force push to server
+- `--no-cache`: Build without Docker build cache
+- `--dry-run`: Show the deployment preflight without deploying
+- `-y, --yes`: Skip confirmation prompts (non-interactive/CI)
+
+### `mushak status`
+
+Show the current deployment status: deployed commit, last deployment, running
+containers, env file, Caddy service/domain.
+
+```bash
+mushak status
+mushak status --json
+```
+
+### `mushak doctor`
+
+Run local, DNS and server diagnostics (config, git remote, Docker/Compose, Caddy,
+deploy hook, containers, env file, disk usage).
+
+```bash
+mushak doctor
+```
+
+### `mushak releases`
+
+List the deployment history with commit subjects, timestamps, build methods and
+cached rollback image availability.
+
+```bash
+mushak releases
+mushak releases --json
+mushak releases --limit 10
+```
+
+### `mushak apps`
+
+List all Mushak applications on a server with domain, deployed commit and running
+containers. Uses `.mushak/mushak.yaml` if present or accepts `USER@HOST`.
+
+```bash
+mushak apps
+mushak apps root@your-server.com
+```
 
 ### `mushak destroy`
 
@@ -221,24 +266,33 @@ mushak containers
 
 ### `mushak logs`
 
-Stream logs from your application.
+Show logs from your application. By default prints the last lines and exits; use
+`--follow` to stream live logs.
 
 ```bash
 mushak logs
+mushak logs -f
 ```
 
 **Flags:**
-- `-f, --follow`: Follow log output
-- `-n, --lines`: Number of lines to show (default: 100)
+- `-f, --follow`: Follow log output (default: false)
+- `-n, --tail`: Number of lines to show (default: 100)
 - `-c, --container`: Filter logs by container name
+- `--service`: Select a service by name (alias for `--container`)
+- `--since`: Show logs since a timestamp or duration (e.g. `10m`)
+- `--timestamps`: Show timestamps in log output
 
-### `mushak exec`
+### `mushak shell` (alias: `mushak exec`)
 
 Open an interactive shell in your application container.
 
 ```bash
-mushak exec
+mushak shell
 ```
+
+**Global flags:**
+- `-y, --yes`: Automatically confirm prompts (non-interactive/CI)
+- `--no-color`: Disable colored output
 
 ### Environment Variable Management
 

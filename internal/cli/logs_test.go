@@ -45,7 +45,7 @@ func TestLogsCommandFlags(t *testing.T) {
 		}
 	}
 
-	// Check follow flag
+	// Follow flag should default to false so plain `mushak logs` is non-blocking
 	followFlag := logsCmd.Flags().Lookup("follow")
 	if followFlag == nil {
 		t.Error("logs command should have --follow flag")
@@ -53,8 +53,8 @@ func TestLogsCommandFlags(t *testing.T) {
 		if followFlag.Shorthand != "f" {
 			t.Errorf("follow flag shorthand = %v, want f", followFlag.Shorthand)
 		}
-		if followFlag.DefValue != "true" {
-			t.Errorf("follow flag default = %v, want true", followFlag.DefValue)
+		if followFlag.DefValue != "false" {
+			t.Errorf("follow flag default = %v, want false", followFlag.DefValue)
 		}
 	}
 

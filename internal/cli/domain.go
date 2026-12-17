@@ -8,7 +8,6 @@ import (
 	"github.com/hmontazeri/mushak/internal/config"
 	"github.com/hmontazeri/mushak/internal/server"
 	"github.com/hmontazeri/mushak/internal/ui"
-	"github.com/hmontazeri/mushak/internal/utils"
 	"github.com/spf13/cobra"
 )
 
@@ -55,7 +54,7 @@ func runDomain(cmd *cobra.Command, args []string) error {
 	if !domainForce {
 		ui.PrintWarning("This will immediately route traffic for " + newDomain + " to this app.")
 		ui.PrintInfo("Ensure your DNS records are updated to point to this server.")
-		confirmed, err := utils.Confirm("Are your DNS records updated?")
+		confirmed, err := confirmPrompt("Are your DNS records updated?")
 		if err != nil {
 			return err
 		}

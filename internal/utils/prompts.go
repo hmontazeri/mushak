@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/manifoldco/promptui"
@@ -49,4 +50,31 @@ func PromptString(label, defaultValue string) (string, error) {
 	}
 
 	return strings.TrimSpace(result), nil
+}
+
+// Select prompts the user to select one item from a list. It returns -1 when
+// the selection was cancelled (Ctrl+C/EOF).
+func Select(label string, items []string, size int) (int, error) {
+	if size <= 0 || size > len(items) {
+		size = len(items)
+	}
+	if size > 15 {
+		size = 15
+	}
+
+	prompt := promptui.Select{
+		Label:        label,
+		Items:        items,
+		Size:         size,
+		HideSelected: true,
+	}
+
+	idx, _, err := prompt.Run()
+	if err != nil {
+		if errors.Is(err, promptui.ErrInterrupt) || errors.Is(err, promptui.ErrEOF) {
+			return -1, nil
+		}
+		return -1, err
+	}
+	return idx, nil
 }

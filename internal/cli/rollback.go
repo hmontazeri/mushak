@@ -111,71 +111,46 @@ func runRollback(cmd *cobra.Command, args []string) error {
 func showVersionsAndPrompt(executor *ssh.Executor, cfg *config.DeployConfig, versions []server.DeploymentVersion) error {
 	println()
 	ui.PrintInfo("Available versions for rollback:")
-	println()
 
-	// Print header
-	fmt.Printf("  %-10s %-22s %-8s %s\n", "SHA", "DEPLOYED", "STATUS", "")
-	fmt.Printf("  %-10s %-22s %-8s %s\n", "---", "--------", "------", "")
-
-	for i, v := range versions {
-		status := ""
-		marker := ""
+	items := make([]string, 0, len(versions)+1)
+	for _, v := range versions {
+		method := v.Method
+		if method == "" {
+			method = "-"
+		}
+		subject := v.Subject
+		if subject == "" {
+			subject = "(no commit subject)"
+		}
+		current := ""
 		if v.IsCurrent {
-			status = "current"
-			marker = " ←"
+			current = "  [current]"
 		}
-
-		// Format timestamp nicely
-		timestamp := v.Timestamp
-		if len(timestamp) > 19 {
-			timestamp = timestamp[:19]
-		}
-		timestamp = strings.Replace(timestamp, "T", " ", 1)
-
-		fmt.Printf("  %-10s %-22s %-8s%s\n", v.SHA, timestamp, status, marker)
-
-		// Only show first 5 versions in list
-		if i >= 4 {
-			remaining := len(versions) - 5
-			if remaining > 0 {
-				fmt.Printf("  ... and %d more versions\n", remaining)
-			}
-			break
-		}
+		items = append(items, fmt.Sprintf("%-10s  %-19s  %-8s  %s%s",
+			v.SHA, formatTimestamp(v.Timestamp), method, truncateText(subject, 60), current))
 	}
-	println()
+	items = append(items, "Cancel")
 
-	// Prompt for selection
-	targetSHA, err := utils.PromptString("Enter SHA to rollback to (or 'q' to cancel)", "")
+	idx, err := utils.Select("Select a version to roll back to", items, 12)
 	if err != nil {
 		return err
 	}
-
-	if targetSHA == "q" || targetSHA == "" {
+	if idx < 0 || idx >= len(versions) {
 		ui.PrintInfo("Rollback cancelled.")
 		return nil
 	}
 
-	// Find matching version
-	var targetVersion *server.DeploymentVersion
-	for i, v := range versions {
-		if strings.HasPrefix(v.SHA, targetSHA) {
-			targetVersion = &versions[i]
-			break
-		}
-	}
-
-	if targetVersion == nil {
-		return fmt.Errorf("version %s not found", targetSHA)
-	}
-
+	targetVersion := versions[idx]
 	if targetVersion.IsCurrent {
-		ui.PrintWarning(fmt.Sprintf("Version %s is already the current deployment.", targetSHA))
+		ui.PrintWarning(fmt.Sprintf("Version %s is already the current deployment.", targetVersion.SHA))
 		return nil
 	}
 
-	// Confirm rollback
-	confirm, err := utils.Confirm(fmt.Sprintf("Rollback to version %s?", targetVersion.SHA))
+	confirmMsg := fmt.Sprintf("Rollback to version %s?", targetVersion.SHA)
+	if targetVersion.Subject != "" {
+		confirmMsg = fmt.Sprintf("Rollback to version %s (%s)?", targetVersion.SHA, truncateText(targetVersion.Subject, 50))
+	}
+	confirm, err := confirmPrompt(confirmMsg)
 	if err != nil {
 		return err
 	}

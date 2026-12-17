@@ -11,17 +11,20 @@ import (
 )
 
 var (
-	logsTail      string
-	logsFollow    bool
-	logsKey       string
-	logsContainer string
+	logsTail       string
+	logsFollow     bool
+	logsKey        string
+	logsContainer  string
+	logsService    string
+	logsSince      string
+	logsTimestamps bool
 )
 
 var logsCmd = &cobra.Command{
 	Use:   "logs",
-	Short: "Stream logs from the application",
+	Short: "Show logs from the application",
 	Long: `Logs streams the standard output and error from the running application container.
-By default, it streams logs from the currently deployed version.`,
+By default it prints the last lines and exits; use --follow to stream live logs.`,
 	RunE: withTimer(runLogs),
 }
 
@@ -29,9 +32,12 @@ func init() {
 	rootCmd.AddCommand(logsCmd)
 
 	logsCmd.Flags().StringVarP(&logsTail, "tail", "n", "100", "Number of lines to show from the end of the logs")
-	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", true, "Follow log output")
-	logsCmd.Flags().StringVar(&logsKey, "key", "", "SSH key path (default: ~/.ssh/id_rsa)")
+	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "Follow log output")
+	logsCmd.Flags().StringVar(&logsKey, "key", "", "SSH key path (default: ~/.ssh/id_ed25519 or ~/.ssh/id_rsa)")
 	logsCmd.Flags().StringVarP(&logsContainer, "container", "c", "", "Filter logs by container name")
+	logsCmd.Flags().StringVar(&logsService, "service", "", "Select a service by name (alias for --container)")
+	logsCmd.Flags().StringVar(&logsSince, "since", "", "Show logs since a timestamp or duration (e.g. 10m, 2026-01-01)")
+	logsCmd.Flags().BoolVar(&logsTimestamps, "timestamps", false, "Show timestamps in log output")
 }
 
 func runLogs(cmd *cobra.Command, args []string) error {
@@ -75,6 +81,10 @@ func runLogs(cmd *cobra.Command, args []string) error {
 		fmt.Sprintf("%s[_-]", cfg.AppName),            // Any container for app
 	}
 
+	if logsContainer == "" && logsService != "" {
+		logsContainer = logsService
+	}
+
 	if logsContainer != "" {
 		// If specific container requested, prioritize it
 		// We add patterns to match the container name loosely
@@ -97,11 +107,17 @@ func runLogs(cmd *cobra.Command, args []string) error {
 	}
 
 	if containerID == "" {
-		return fmt.Errorf("no running container found for app '%s'", cfg.AppName)
+		return fmt.Errorf("no running container found for app '%s'\nCheck 'mushak status' or deploy first with 'mushak deploy'", cfg.AppName)
 	}
 
 	// Build docker logs command
 	logArgs := []string{"docker", "logs"}
+	if logsSince != "" {
+		logArgs = append(logArgs, "--since", logsSince)
+	}
+	if logsTimestamps {
+		logArgs = append(logArgs, "--timestamps")
+	}
 	if logsTail != "" {
 		logArgs = append(logArgs, "--tail", logsTail)
 	}

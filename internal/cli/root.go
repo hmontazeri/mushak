@@ -1,7 +1,13 @@
 package cli
 
 import (
+	"github.com/fatih/color"
 	"github.com/spf13/cobra"
+)
+
+var (
+	globalYes     bool
+	globalNoColor bool
 )
 
 var rootCmd = &cobra.Command{
@@ -21,6 +27,9 @@ var checkUpdateFunc func()
 
 func init() {
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		if globalNoColor {
+			color.NoColor = true
+		}
 		// Don't check updates for completion, help, or upgrade commands
 		if cmd.Name() == "completion" || cmd.Name() == "help" || cmd.Name() == "upgrade" || cmd.Name() == "update" {
 			return
@@ -34,6 +43,6 @@ func init() {
 		}
 	}
 
-	// Global flags can be added here
-	// rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.mushak.yaml)")
+	rootCmd.PersistentFlags().BoolVarP(&globalYes, "yes", "y", false, "Automatically answer yes to confirmation prompts (non-interactive)")
+	rootCmd.PersistentFlags().BoolVar(&globalNoColor, "no-color", false, "Disable colored output")
 }

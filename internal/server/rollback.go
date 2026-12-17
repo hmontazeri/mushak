@@ -17,6 +17,7 @@ type DeploymentVersion struct {
 	Timestamp string
 	Port      string
 	Method    string
+	Subject   string
 	HasImage  bool
 	HasDir    bool
 	IsCurrent bool
@@ -34,25 +35,8 @@ func ListVersions(executor *ssh.Executor, appName string) ([]DeploymentVersion, 
 	manifestCmd := fmt.Sprintf("cat /var/www/%s/.deployments 2>/dev/null || echo ''", appName)
 	manifest, _ := executor.Run(manifestCmd)
 
-	// Get available tagged images
-	imageCmd := fmt.Sprintf("docker images mushak-%s --format '{{.Tag}}' 2>/dev/null | grep -v latest || echo ''", appName)
-	imagesOutput, _ := executor.Run(imageCmd)
-	availableImages := make(map[string]bool)
-	for _, tag := range strings.Split(strings.TrimSpace(imagesOutput), "\n") {
-		if tag != "" {
-			availableImages[tag] = true
-		}
-	}
-
-	// Get available deployment directories
-	dirCmd := fmt.Sprintf("ls -d /var/www/%s/*/ 2>/dev/null | xargs -I {} basename {} | grep -v current || echo ''", appName)
-	dirsOutput, _ := executor.Run(dirCmd)
-	availableDirs := make(map[string]bool)
-	for _, dir := range strings.Split(strings.TrimSpace(dirsOutput), "\n") {
-		if dir != "" && dir != "current" {
-			availableDirs[dir] = true
-		}
-	}
+	subjects := FetchCommitSubjects(executor, appName)
+	availableImages, availableDirs := availabilityMaps(executor, appName)
 
 	// Parse manifest and build version list
 	var versions []DeploymentVersion
@@ -86,6 +70,7 @@ func ListVersions(executor *ssh.Executor, appName string) ([]DeploymentVersion, 
 			versions[idx].Timestamp = timestamp
 			versions[idx].Port = port
 			versions[idx].Method = method
+			versions[idx].Subject = subjects[sha]
 			continue
 		}
 
@@ -94,6 +79,7 @@ func ListVersions(executor *ssh.Executor, appName string) ([]DeploymentVersion, 
 			Timestamp: timestamp,
 			Port:      port,
 			Method:    method,
+			Subject:   subjects[sha],
 			HasImage:  availableImages[sha],
 			HasDir:    availableDirs[sha],
 			IsCurrent: sha == currentSHA,

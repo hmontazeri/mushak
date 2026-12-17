@@ -23,12 +23,14 @@ the post-receive hook to build and deploy your application with zero downtime.`,
 
 var deployForce bool
 var deployNoCache bool
+var deployDryRun bool
 
 func init() {
 	rootCmd.AddCommand(deployCmd)
 
 	deployCmd.Flags().BoolVarP(&deployForce, "force", "f", false, "Force push to server")
 	deployCmd.Flags().BoolVar(&deployNoCache, "no-cache", false, "Do not use cache when building the image")
+	deployCmd.Flags().BoolVar(&deployDryRun, "dry-run", false, "Show the deployment plan without deploying")
 }
 
 func runDeploy(cmd *cobra.Command, args []string) error {
@@ -49,21 +51,31 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get current branch: %w", err)
 	}
 
+	// Get commit summary and working-tree state for the preflight overview
+	commitSummary, err := getCommitSummary()
+	if err != nil {
+		return fmt.Errorf("failed to read current commit: %w", err)
+	}
+	changes, err := getWorkingTreeChanges()
+	if err != nil {
+		return fmt.Errorf("failed to check working tree: %w", err)
+	}
+
 	ui.PrintHeader("Mushak Deployment")
 	ui.PrintKeyValue("App", cfg.AppName)
 	ui.PrintKeyValue("Server", fmt.Sprintf("%s@%s", cfg.User, cfg.Host))
 	ui.PrintKeyValue("Branch", fmt.Sprintf("%s -> %s", currentBranch, cfg.Branch))
 	ui.PrintKeyValue("Domain", fmt.Sprintf("https://%s", cfg.Domain))
+	ui.PrintKeyValue("Commit", commitSummary)
+	if len(changes) > 0 {
+		ui.PrintKeyValue("Working tree", fmt.Sprintf("dirty (%d uncommitted change(s))", len(changes)))
+	} else {
+		ui.PrintKeyValue("Working tree", "clean")
+	}
 	if deployNoCache {
 		ui.PrintKeyValue("Cache", "Disabled")
 	}
 	println()
-
-	// Check if current branch matches configured branch
-	if currentBranch != cfg.Branch {
-		ui.PrintWarning(fmt.Sprintf("You're on branch '%s' but configured to deploy '%s'", currentBranch, cfg.Branch))
-		println()
-	}
 
 	// Verify git remote exists
 	checkCmd := exec.Command("git", "remote", "get-url", cfg.RemoteName)
@@ -75,6 +87,47 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 	appCfg, err := config.LoadConfig("mushak.yaml")
 	if err != nil {
 		return fmt.Errorf("invalid mushak.yaml: %w", err)
+	}
+
+	// Check if current branch matches configured branch
+	if currentBranch != cfg.Branch {
+		ui.PrintWarning(fmt.Sprintf("You're on branch '%s' but configured to deploy '%s'", currentBranch, cfg.Branch))
+		ui.PrintInfo(fmt.Sprintf("Your current HEAD will be pushed to '%s' on the server.", cfg.Branch))
+		confirmed, err := confirmPrompt("Continue with branch mismatch?")
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			ui.PrintInfo("Deployment cancelled.")
+			return nil
+		}
+		println()
+	}
+
+	// Warn about uncommitted local changes (they are not part of the push)
+	if len(changes) > 0 {
+		ui.PrintWarning("Uncommitted changes are NOT included in the deployment:")
+		for i, line := range changes {
+			if i >= 5 {
+				fmt.Printf("  ... and %d more\n", len(changes)-5)
+				break
+			}
+			fmt.Printf("  %s\n", line)
+		}
+		confirmed, err := confirmPrompt("Continue deploying committed state?")
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			ui.PrintInfo("Deployment cancelled.")
+			return nil
+		}
+		println()
+	}
+
+	if deployDryRun {
+		ui.PrintSuccess("Dry run complete – no deployment triggered")
+		return nil
 	}
 
 	// Single SSH connection: check/upload env file and update the deployment hook
@@ -111,6 +164,32 @@ func getCurrentBranch() (string, error) {
 	}
 
 	return strings.TrimSpace(string(output)), nil
+}
+
+// getCommitSummary returns the short SHA and subject of HEAD.
+func getCommitSummary() (string, error) {
+	cmd := exec.Command("git", "log", "-1", "--format=%h %s")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// getWorkingTreeChanges returns porcelain status lines for uncommitted changes.
+func getWorkingTreeChanges() ([]string, error) {
+	cmd := exec.Command("git", "status", "--porcelain")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var changes []string
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		if line != "" {
+			changes = append(changes, line)
+		}
+	}
+	return changes, nil
 }
 
 // prepareServer checks/uploads the env file and refreshes the deployment hook
@@ -188,8 +267,11 @@ func checkAndUploadEnvFile(executor *ssh.Executor, cfg *config.DeployConfig) err
 	ui.PrintSuccess(fmt.Sprintf("Found local %s with %d variable%s%s", localEnvFile, count, pluralize(count), preview))
 
 	// Prompt user
-	confirmed, err := utils.Confirm("→ Upload to server?")
-	if err != nil || !confirmed {
+	confirmed, err := confirmPrompt("→ Upload to server?")
+	if err != nil {
+		return err
+	}
+	if !confirmed {
 		ui.PrintInfo("Skipped. Use 'mushak env push' to upload later")
 		return nil
 	}

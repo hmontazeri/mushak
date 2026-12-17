@@ -106,7 +106,7 @@ func runDestroy(cmd *cobra.Command, args []string) error {
 	})
 
 	// Confirm destruction
-	if !destroyForce {
+	if !destroyForce && !globalYes {
 		fmt.Printf("\n→ To confirm, type the app name exactly: %s\n", destroyApp)
 		confirmed, err := utils.ConfirmDanger(
 			"Are you absolutely sure?",
