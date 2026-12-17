@@ -64,7 +64,7 @@ func runLogs(cmd *cobra.Command, args []string) error {
 	// Try multiple patterns to handle different naming conventions:
 	// 1. Mushak's naming: mushak-<app>-<sha>-<service> (new override pattern)
 	// 2. Mushak's old naming: mushak-<app>-<sha>-<service>-1
-	// 3. Infrastructure: <app>_<service> (e.g., bareagent_postgres)
+	// 3. Infrastructure: <app>_<service> (e.g., myapp_postgres)
 	// Prioritize the web service container
 
 	patterns := []string{
